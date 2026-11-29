@@ -13,7 +13,7 @@ test-support = ["dep:tempfile"]
 tempfile = { version = "3.27.0", optional = true }
 chardetng = "1"
 encoding_rs = "0.8"
-gix = "0.90.0"
+gix = "0.91.0"
 imara-diff = "0.2"
 log = "0.4"
 memchr = "2"

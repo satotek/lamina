@@ -934,7 +934,7 @@ impl PreparedBlob {
         }
 
         platform
-            .set_resource(id, mode, path, kind, objects)
+            .set_resource(Some(id), mode, path, kind, objects)
             .map_err(|err| Error::other(err.to_string()))?;
         let next = match platform.resource(kind).and_then(|r| r.data.as_slice()) {
             Some(buf) => {
@@ -1228,7 +1228,7 @@ fn similarity_via_platform(
 ) -> Result<Option<f32>> {
     platform
         .set_resource(
-            dest_id,
+            Some(dest_id),
             dest_mode.kind(),
             dest_path,
             ResourceKind::NewOrDestination,
@@ -1237,7 +1237,7 @@ fn similarity_via_platform(
         .map_err(|error| Error::other(error.to_string()))?;
     platform
         .set_resource(
-            src_id,
+            Some(src_id),
             src_mode.kind(),
             src_path,
             ResourceKind::OldOrSource,
@@ -1247,12 +1247,11 @@ fn similarity_via_platform(
     let prep = platform
         .prepare_diff()
         .map_err(|error| Error::other(error.to_string()))?;
-    let Operation::InternalDiff { algorithm } = prep.operation else {
+    let Operation::InternalDiff { algorithm, change } = prep.operation else {
         return Ok(None);
     };
 
-    let old = prep.old.data.as_slice().unwrap_or_default();
-    let new = prep.new.data.as_slice().unwrap_or_default();
+    let (old, new) = change.patch_data();
     if let Some(pct) = min_percentage
         && !size_bound_passes(old.len(), new.len(), pct)
     {
