@@ -27,6 +27,7 @@ mod in_progress;
 mod lfs;
 mod navigation;
 mod patch;
+pub(crate) mod range_diff;
 mod rebase_dialog;
 pub(crate) mod rebase_onto;
 mod rebase_plan;
@@ -443,6 +444,8 @@ pub struct RepoView {
     pub(crate) file_history: Option<FileHistory>,
     /// The comparison of two commits while it is open.
     pub(crate) compare: Option<compare::Compare>,
+    /// The commit-by-commit range-diff view while it is open.
+    pub(crate) range_diff: Option<range_diff::RangeDiffView>,
     /// The job in flight and the banner for what git left in progress.
     in_progress: InProgress,
     /// The reflog rows and the undo this view is waiting for.
@@ -708,6 +711,7 @@ impl RepoView {
             search: SearchState::default(),
             file_history: None,
             compare: None,
+            range_diff: None,
             in_progress: InProgress::default(),
             reflog: reflog::ReflogState::default(),
             navigation: navigation::NavigationHistory::default(),
@@ -2661,6 +2665,8 @@ impl RepoView {
             self.request_history_diff(cx);
         } else if self.compare.is_some() {
             self.request_compare_diff(cx);
+        } else if self.range_diff.is_some() {
+            self.request_range_diff_detail(cx);
         } else if let Some(index) = self.selected_file {
             self.select_file(index, cx);
         }
@@ -2813,6 +2819,10 @@ impl RepoView {
         // The compare view has no commit rows; the same keys walk its files.
         if self.compare.is_some() {
             self.step_compare_file(delta, cx);
+            return;
+        }
+        if self.range_diff.is_some() {
+            self.step_range_diff_entry(delta, cx);
             return;
         }
         let has_uncommitted = self.has_uncommitted_row(cx);
