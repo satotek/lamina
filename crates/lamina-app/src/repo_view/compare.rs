@@ -28,7 +28,7 @@ use lamina_core::compare::ThreeWayCompareMode;
 use lamina_core::session::{
     CompareFile, CompareMode, Comparison, DiffRequest, DiffTicket, DiffView, QueryTicket,
 };
-use lamina_core::{HeadInfo, Oid};
+use lamina_core::{HeadInfo, Oid, RefInfo, RefKind};
 
 use super::details::file_stat_label;
 use super::split::{self, files_fraction};
@@ -47,8 +47,9 @@ pub(crate) struct CompareSide {
     /// The commit, or `None` when the side is the empty tree: a range that
     /// starts at a root commit has nothing on its left.
     pub(crate) oid: Option<Oid>,
-    /// A branch name when the side came from one. The header shows it beside
-    /// the short id, because two branch tips of the same commit look alike.
+    /// A branch or tag name when the side came from one or is its tip. The
+    /// header shows it beside the short id, because a bare id says nothing
+    /// about which line of work it is, and two tips of one commit look alike.
     pub(crate) label: Option<String>,
     /// The files on disk instead of a commit's tree.
     pub(crate) worktree: bool,
@@ -101,6 +102,27 @@ impl CompareSide {
             (None, None) => t!("compare.empty_tree").to_string(),
         }
     }
+}
+
+/// The ref the header names `oid` by when one points straight at it.
+///
+/// The checked-out branch wins, then local branches, remote branches and tags:
+/// a remote tracking branch usually shares its tip with the local branch, which
+/// is the name the user works with. Ties go to the alphabetically first name
+/// so the header does not change with the order refs were listed in.
+fn tip_label(refs: &[RefInfo], head_branch: Option<&str>, oid: Oid) -> Option<String> {
+    refs.iter()
+        .filter(|info| info.target == oid && !info.short_name.ends_with("/HEAD"))
+        .min_by_key(|info| {
+            let rank = match info.kind {
+                RefKind::LocalBranch if Some(info.short_name.as_str()) == head_branch => 0,
+                RefKind::LocalBranch => 1,
+                RefKind::RemoteBranch => 2,
+                RefKind::Tag => 3,
+            };
+            (rank, info.short_name.as_str())
+        })
+        .map(|info| info.short_name.clone())
 }
 
 /// State of the compare view. Rendering reads it; [`RepoView`] updates it from
@@ -298,8 +320,8 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         self.open_compare(
-            CompareSide::commit(a),
-            CompareSide::commit(b),
+            self.compare_side(a),
+            self.compare_side(b),
             CompareMode::TwoDot,
             window,
             cx,
@@ -316,12 +338,12 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let left = match base {
-            Some(oid) => CompareSide::commit(oid),
+            Some(oid) => self.compare_side(oid),
             None => CompareSide::empty_tree(),
         };
         self.open_compare(
             left,
-            CompareSide::commit(head),
+            self.compare_side(head),
             CompareMode::TwoDot,
             window,
             cx,
@@ -340,7 +362,7 @@ impl RepoView {
         };
         let label = self.compare_head_label();
         self.open_compare(
-            CompareSide::commit(commit),
+            self.compare_side(commit),
             CompareSide::branch(label, head),
             CompareMode::TwoDot,
             window,
@@ -357,7 +379,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         self.open_compare(
-            CompareSide::commit(commit),
+            self.compare_side(commit),
             CompareSide::worktree(),
             CompareMode::TwoDot,
             window,
@@ -580,6 +602,23 @@ impl RepoView {
         match snapshot.head.as_ref() {
             Some(HeadInfo::Branch { short_name, .. }) => short_name.clone(),
             _ => "HEAD".to_owned(),
+        }
+    }
+
+    /// A side for a commit picked in the history, named by the branch or tag
+    /// at its tip when there is one.
+    fn compare_side(&self, oid: Oid) -> CompareSide {
+        let label = self.session.as_ref().and_then(|session| {
+            let snapshot = session.snapshot();
+            let head_branch = match snapshot.head.as_ref() {
+                Some(HeadInfo::Branch { short_name, .. }) => Some(short_name.as_str()),
+                _ => None,
+            };
+            tip_label(&snapshot.refs, head_branch, oid)
+        });
+        match label {
+            Some(label) => CompareSide::branch(label, oid),
+            None => CompareSide::commit(oid),
         }
     }
 
@@ -1406,6 +1445,49 @@ mod tests {
         let mut bytes = [0u8; 20];
         bytes[19] = byte;
         Oid::from(bytes)
+    }
+
+    fn reference(kind: RefKind, short_name: &str, target: Oid) -> RefInfo {
+        let prefix = match kind {
+            RefKind::LocalBranch => "refs/heads/",
+            RefKind::RemoteBranch => "refs/remotes/",
+            RefKind::Tag => "refs/tags/",
+        };
+        RefInfo {
+            full_name: format!("{prefix}{short_name}"),
+            short_name: short_name.to_owned(),
+            kind,
+            target,
+        }
+    }
+
+    #[test]
+    fn tip_label_prefers_the_branch_a_user_works_with() {
+        let tip = oid(1);
+        let refs = vec![
+            reference(RefKind::Tag, "v1.0", tip),
+            reference(RefKind::RemoteBranch, "origin/HEAD", tip),
+            reference(RefKind::RemoteBranch, "origin/main", tip),
+            reference(RefKind::LocalBranch, "zeta", tip),
+            reference(RefKind::LocalBranch, "main", tip),
+            reference(RefKind::LocalBranch, "other", oid(2)),
+        ];
+        let cases: [(&[RefInfo], Option<&str>, Option<&str>); 6] = [
+            (&refs, Some("zeta"), Some("zeta")),
+            (&refs, Some("other"), Some("main")),
+            (&refs, None, Some("main")),
+            (&refs[..3], None, Some("origin/main")),
+            (&refs[..2], None, Some("v1.0")),
+            (&refs[1..2], None, None),
+        ];
+        for (refs, head, expected) in cases {
+            assert_eq!(
+                tip_label(refs, head, tip).as_deref(),
+                expected,
+                "head {head:?} over {refs:?}"
+            );
+        }
+        assert_eq!(tip_label(&refs, None, oid(3)), None, "no ref points there");
     }
 
     /// Escape leaves the view with the real keymap: search binds Escape later in
