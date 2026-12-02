@@ -20,6 +20,7 @@ pub mod lfs;
 pub mod merge;
 pub mod patch;
 pub mod proxy;
+pub mod range_diff;
 pub mod repo;
 pub mod session;
 pub mod text;
