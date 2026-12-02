@@ -100,9 +100,13 @@ impl Render for RepoView {
                 this.toggle_details_maximized(cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleWholeFile, _, cx| this.toggle_whole_file(cx)))
-            .on_action(
-                cx.listener(|this, _: &CloseCompare, window, cx| this.close_compare(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &CloseCompare, window, cx| {
+                if this.range_diff.is_some() {
+                    this.close_range_diff(window, cx);
+                } else {
+                    this.close_compare(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CompareBranchThreeWay, window, cx| {
                 this.three_way_branch_command(window, cx)
             }))
@@ -112,7 +116,16 @@ impl Render for RepoView {
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &SearchDismiss, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|this, _: &SearchDismiss, window, cx| {
+                if !this.search.is_active()
+                    && !this.search.mode().is_content()
+                    && this.range_diff.is_some()
+                {
+                    this.close_range_diff(window, cx);
+                    return;
+                }
+                this.dismiss(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SearchNext, _, cx| this.step_results(1, cx)))
             .on_action(cx.listener(|this, _: &SearchPrevious, _, cx| this.step_results(-1, cx)))
             .on_action(
@@ -247,10 +260,19 @@ impl Render for RepoView {
                 self.discard_file_history();
                 self.discard_compare();
             }
+            if self
+                .range_diff
+                .as_ref()
+                .is_some_and(|rd| rd.origin_mode != self.mode)
+            {
+                self.discard_range_diff();
+            }
             let content = if self.mode == MainMode::History && self.file_history.is_some() {
                 self.file_history_view(entity.clone(), cx)
             } else if self.mode == MainMode::History && self.compare.is_some() {
                 self.compare_view(entity.clone(), cx)
+            } else if self.range_diff.is_some() {
+                self.range_diff_view(entity.clone(), cx)
             } else {
                 match self.mode {
                     MainMode::History => {

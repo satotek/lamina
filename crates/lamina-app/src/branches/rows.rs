@@ -946,6 +946,23 @@ fn local_row(
                     },
                 )
             };
+            let (range_diff_target, range_diff_blocked) =
+                view.branch_range_diff_plan(&branch, busy);
+            let range_diff_previous = {
+                let entity = entity_menu.clone();
+                PopupMenuItem::new(crate::ui::menu_label(
+                    t!("branch.menu.range_diff_previous").to_string(),
+                    range_diff_blocked.as_ref(),
+                ))
+                .disabled(range_diff_blocked.is_some())
+                .on_click(
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        if let Some(target) = range_diff_target.clone() {
+                            entity.update(cx, |view, cx| view.open_range_diff(target, window, cx));
+                        }
+                    },
+                )
+            };
             let menu = menu.item(
                 PopupMenuItem::new(crate::ui::menu_label(
                     t!("branch.menu.checkout").to_string(),
@@ -975,6 +992,7 @@ fn local_row(
                 .separator()
                 .item(compare)
                 .item(three_way)
+                .item(range_diff_previous)
                 .item(
                     PopupMenuItem::new(crate::ui::menu_label(
                         t!("branch.menu.merge_into_current").to_string(),

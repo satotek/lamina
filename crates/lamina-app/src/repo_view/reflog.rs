@@ -249,6 +249,7 @@ impl RepoView {
     /// Opens the reflog list and asks for its rows.
     pub(crate) fn open_reflog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == MainMode::Reflog {
+            self.discard_range_diff();
             self.refresh_reflog(cx);
             cx.notify();
             return;
@@ -741,7 +742,10 @@ impl RepoView {
                         element,
                         move |menu, _window, cx| {
                             let reason = menu_entity.read(cx).restore_blocked(&menu_entry);
+                            let (range_diff_target, range_diff_blocked) =
+                                menu_entity.read(cx).reflog_range_diff_plan(&menu_entry);
                             let entity = menu_entity.clone();
+                            let range_diff_entity = menu_entity.clone();
                             let entry = menu_entry.clone();
                             let handler =
                                 move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -757,6 +761,24 @@ impl RepoView {
                                 ))
                                 .disabled(reason.is_some())
                                 .on_click(handler),
+                            )
+                            .item(
+                                PopupMenuItem::new(ui::menu_label(
+                                    t!("reflog.range_diff_menu").to_string(),
+                                    range_diff_blocked.as_ref(),
+                                ))
+                                .disabled(range_diff_blocked.is_some())
+                                .on_click(
+                                    move |_: &gpui::ClickEvent,
+                                          window: &mut Window,
+                                          cx: &mut App| {
+                                        if let Some(target) = range_diff_target.clone() {
+                                            range_diff_entity.update(cx, |view, cx| {
+                                                view.open_range_diff(target, window, cx);
+                                            });
+                                        }
+                                    },
+                                ),
                             )
                         },
                     )
