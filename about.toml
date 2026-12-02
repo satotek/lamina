@@ -18,4 +18,8 @@ accepted = [
     # falls back to where the platform has no trust store of its own. A
     # permissive data licence: redistribution only has to carry its text.
     "CDLA-Permissive-2.0",
+    # xxhash-rust, which notify uses to hash files when it falls back to
+    # polling. As permissive as MIT: binary redistribution need not even carry
+    # the licence text.
+    "BSL-1.0",
 ]
