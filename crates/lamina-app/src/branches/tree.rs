@@ -2,6 +2,7 @@
 //! segments fold into folders, and how a refresh keeps the viewport's row.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{Pixels, ScrollStrategy, point};
@@ -12,6 +13,7 @@ use crate::data::SidebarData;
 use crate::natural_sort::{natural_cmp, natural_sorted, natural_sorted_owned};
 use crate::style::Design;
 
+use super::filter::{FilteredNode, Named, filter_tree, matches};
 use super::refs::{local_name_for_remote, upstream_label, upstream_note};
 use super::rows::{submodule_detail, worktree_detail, worktree_label};
 use super::{Branches, ITEM_HEIGHT, RevealedRef, Section, SidebarExtras, same_path};
@@ -48,6 +50,8 @@ pub(super) enum SidebarItem {
         depth: usize,
         /// The section the folder belongs to, for its indent under a remote.
         section: Section,
+        /// Ranges of `segment` the filter box matched.
+        highlights: Vec<Range<usize>>,
     },
     LocalBranch {
         name: String,
@@ -63,6 +67,8 @@ pub(super) enum SidebarItem {
         upstream_gone: bool,
         /// Why the upstream shows a marker, for its tooltip.
         upstream_note: Option<String>,
+        /// Ranges of `label` the filter box matched.
+        highlights: Vec<Range<usize>>,
     },
     RemoteBranch {
         name: String,
@@ -75,12 +81,16 @@ pub(super) enum SidebarItem {
         local_name: Option<String>,
         /// Whether that local branch exists already.
         existing: bool,
+        /// Ranges of `label` the filter box matched.
+        highlights: Vec<Range<usize>>,
     },
     Tag {
         name: String,
         label: String,
         index: usize,
         depth: usize,
+        /// Ranges of `label` the filter box matched.
+        highlights: Vec<Range<usize>>,
     },
     Stash {
         /// `stash@{N}: message`, as the snapshot lists it.
@@ -115,6 +125,8 @@ pub(super) enum SidebarItem {
     },
     /// The line a remote with no fetched branches shows under its heading.
     Placeholder { text: String, remote: String },
+    /// The filter box matched nothing in the ref sections.
+    NoMatches { text: String },
 }
 
 /// Identity of a list position that survives a snapshot refresh, so the row
@@ -131,6 +143,7 @@ enum ItemKey {
     Submodule(String),
     Worktree(String),
     RemoteEmpty(String),
+    NoMatches,
 }
 
 impl SidebarItem {
@@ -146,6 +159,7 @@ impl SidebarItem {
             SidebarItem::Submodule { path, .. } => ItemKey::Submodule(path.clone()),
             SidebarItem::Worktree { path, .. } => ItemKey::Worktree(path.clone()),
             SidebarItem::Placeholder { remote, .. } => ItemKey::RemoteEmpty(remote.clone()),
+            SidebarItem::NoMatches { .. } => ItemKey::NoMatches,
         }
     }
 
@@ -163,6 +177,7 @@ impl SidebarItem {
             (SidebarItem::Submodule { path, .. }, ItemKey::Submodule(key)) => path == key,
             (SidebarItem::Worktree { path, .. }, ItemKey::Worktree(key)) => path == key,
             (SidebarItem::Placeholder { remote, .. }, ItemKey::RemoteEmpty(key)) => remote == key,
+            (SidebarItem::NoMatches { .. }, ItemKey::NoMatches) => true,
             _ => false,
         }
     }
@@ -188,6 +203,9 @@ struct ItemsKey {
     /// The ref a "show only" scope limits the list to; a different filter
     /// lists different rows without a new snapshot.
     filter: Option<String>,
+    /// The filter box's query; its match ranges are part of the cached rows,
+    /// so a different query has to rebuild them.
+    query: String,
     show_remote_branches: bool,
     show_tags: bool,
     show_stashes: bool,
@@ -224,7 +242,7 @@ fn folder_ancestors(section: Section, remote: Option<&str>, name: &str) -> Vec<S
 
 /// One node of the tree a section's ref names build.
 #[derive(Debug, PartialEq, Eq)]
-enum RefNode<T> {
+pub(super) enum RefNode<T> {
     Leaf {
         /// The row's label: the last path segment, or the whole remaining path
         /// when this leaf stands in for a folder that would have split it.
@@ -252,12 +270,6 @@ impl<T> RefNode<T> {
     }
 }
 
-/// Whether a ref passes the sidebar's filter, which is the "show only" scope:
-/// the whole name is searched, so a scope names the ref it limits history to.
-fn matches_ref(filter: &str, name: &str) -> bool {
-    name.to_lowercase().contains(&filter.trim().to_lowercase())
-}
-
 /// One local branch before it is placed in the folder tree.
 struct LocalLeaf {
     name: String,
@@ -278,12 +290,30 @@ struct TagLeaf {
     index: usize,
 }
 
+impl Named for LocalLeaf {
+    fn ref_name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Named for RemoteLeaf {
+    fn ref_name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Named for TagLeaf {
+    fn ref_name(&self) -> &str {
+        &self.name
+    }
+}
+
 /// Groups `(path, value)` entries into folders by path segment.
 ///
 /// A folder around a single branch is not worth a row: it is replaced by a leaf
 /// that keeps the whole path, so `t3/blame-view` reads as one line unless the
 /// repository has another `t3/...` ref beside it.
-fn ref_tree<T>(entries: Vec<(String, T)>) -> Vec<RefNode<T>> {
+pub(super) fn ref_tree<T>(entries: Vec<(String, T)>) -> Vec<RefNode<T>> {
     grouped(entries, "")
 }
 
@@ -348,11 +378,13 @@ fn push_ref_nodes<T>(
     remote: Option<&str>,
     folded: &HashSet<String>,
     forced: &HashSet<String>,
-    leaf: &mut impl FnMut(T, &str, usize) -> SidebarItem,
+    leaf: &mut impl FnMut(T, &str, usize, Vec<Range<usize>>) -> SidebarItem,
 ) {
     for node in nodes {
         match node {
-            RefNode::Leaf { label, value, .. } => items.push(leaf(value, &label, depth)),
+            RefNode::Leaf { label, value, .. } => {
+                items.push(leaf(value, &label, depth, Vec::new()));
+            }
             RefNode::Folder {
                 path,
                 segment,
@@ -368,6 +400,7 @@ fn push_ref_nodes<T>(
                     open,
                     depth,
                     section,
+                    highlights: Vec::new(),
                 });
                 if open {
                     push_ref_nodes(
@@ -381,6 +414,50 @@ fn push_ref_nodes<T>(
                         leaf,
                     );
                 }
+            }
+        }
+    }
+}
+
+/// Pushes the rows of a filtered tree.
+///
+/// Every folder here still has matches below it, so it is drawn open: a fold
+/// the user closed before typing must not hide a row the query asked for. The
+/// user's own folds are left untouched, which is what makes clearing the query
+/// restore them.
+fn push_filtered_nodes<T>(
+    items: &mut Vec<SidebarItem>,
+    nodes: Vec<FilteredNode<T>>,
+    depth: usize,
+    section: Section,
+    remote: Option<&str>,
+    leaf: &mut impl FnMut(T, &str, usize, Vec<Range<usize>>) -> SidebarItem,
+) {
+    for node in nodes {
+        match node {
+            FilteredNode::Leaf {
+                label,
+                value,
+                highlights,
+            } => items.push(leaf(value, &label, depth, highlights)),
+            FilteredNode::Folder {
+                path,
+                segment,
+                highlights,
+                children,
+            } => {
+                let key = folder_key(section, remote, &path);
+                let count = children.iter().map(FilteredNode::leaf_count).sum();
+                items.push(SidebarItem::Folder {
+                    key,
+                    segment,
+                    count,
+                    open: true,
+                    depth,
+                    section,
+                    highlights,
+                });
+                push_filtered_nodes(items, children, depth + 1, section, remote, leaf);
             }
         }
     }
@@ -445,6 +522,7 @@ impl Branches {
             lists: extras.revision,
             local: self.local_revision,
             filter: self.filter.clone(),
+            query: self.query.clone(),
             show_remote_branches: design.show_remote_branches,
             show_tags: design.show_tags,
             show_stashes: design.show_stashes,
@@ -518,28 +596,40 @@ impl Branches {
         // The "show only" scope is the sidebar's filter: while it is on, the
         // list shows the refs it matches by their whole path and cannot group
         // them into folders, which would hide the match behind a row.
-        let filter = self
+        let scope = self
             .filter
             .as_deref()
             .map(str::trim)
-            .filter(|filter| !filter.is_empty());
+            .filter(|scope| !scope.is_empty());
+        // The filter box's query keeps the folder tree, so a match stays where
+        // the user knows to look for it. An empty query is no filter at all.
+        let query = self.query.trim();
+        let query = (!query.is_empty()).then_some(query);
+        let mut matched_refs = 0;
 
         for section in Section::ALL {
             if section.hidden(design) || !section.present(extras) {
                 continue;
             }
-            let count = counts[section.index()];
+            let filtering = query.is_some() && section.is_ref();
+            // A query is about refs; the stash, submodule and worktree rows
+            // have no short name to match, so they step aside rather than sit
+            // under the results unfiltered.
+            if query.is_some() && !filtering {
+                continue;
+            }
             let open = !self.collapsed[section.index()];
-            items.push(SidebarItem::SectionHeader {
-                section,
-                count,
-                open,
-            });
-            if !open {
+            if !filtering && !open {
+                items.push(SidebarItem::SectionHeader {
+                    section,
+                    count: counts[section.index()],
+                    open,
+                });
                 continue;
             }
 
-            match section {
+            let mut rows = Vec::new();
+            let count = match section {
                 Section::Local => {
                     let entries: Vec<(String, LocalLeaf)> = natural_sorted(&local)
                         .into_iter()
@@ -554,36 +644,58 @@ impl Branches {
                             )
                         })
                         .collect();
-                    let mut leaf = |value: LocalLeaf, label: &str, depth: usize| {
-                        let upstream = upstreams.get(&value.name);
-                        SidebarItem::LocalBranch {
-                            name: value.name,
-                            label: label.to_owned(),
-                            index: value.index,
-                            depth,
-                            upstream: upstream.and_then(upstream_label),
-                            upstream_gone: upstream.is_some_and(|info| info.gone),
-                            upstream_note: upstream.and_then(upstream_note),
-                        }
-                    };
-                    match filter {
-                        Some(filter) => {
-                            for (path, entry) in entries {
-                                if matches_ref(filter, &entry.name) {
-                                    items.push(leaf(entry, &path, 0));
-                                }
+                    let mut leaf =
+                        |value: LocalLeaf,
+                         label: &str,
+                         depth: usize,
+                         highlights: Vec<Range<usize>>| {
+                            let upstream = upstreams.get(&value.name);
+                            SidebarItem::LocalBranch {
+                                name: value.name,
+                                label: label.to_owned(),
+                                index: value.index,
+                                depth,
+                                upstream: upstream.and_then(upstream_label),
+                                upstream_gone: upstream.is_some_and(|info| info.gone),
+                                upstream_note: upstream.and_then(upstream_note),
+                                highlights,
                             }
+                        };
+                    match query {
+                        Some(query) => {
+                            let filtered = filter_tree(ref_tree(entries), query, scope);
+                            push_filtered_nodes(
+                                &mut rows,
+                                filtered.nodes,
+                                0,
+                                Section::Local,
+                                None,
+                                &mut leaf,
+                            );
+                            filtered.matches
                         }
-                        None => push_ref_nodes(
-                            &mut items,
-                            ref_tree(entries),
-                            0,
-                            Section::Local,
-                            None,
-                            &folded,
-                            &forced,
-                            &mut leaf,
-                        ),
+                        None => {
+                            match scope {
+                                Some(scope) => {
+                                    for (path, entry) in entries {
+                                        if matches(&entry.name, scope) {
+                                            rows.push(leaf(entry, &path, 0, Vec::new()));
+                                        }
+                                    }
+                                }
+                                None => push_ref_nodes(
+                                    &mut rows,
+                                    ref_tree(entries),
+                                    0,
+                                    Section::Local,
+                                    None,
+                                    &folded,
+                                    &forced,
+                                    &mut leaf,
+                                ),
+                            }
+                            counts[Section::Local.index()]
+                        }
                     }
                 }
                 Section::Tags => {
@@ -593,43 +705,66 @@ impl Branches {
                             .enumerate()
                             .map(|(index, name)| (name.clone(), TagLeaf { name, index }))
                             .collect();
-                    let mut leaf = |value: TagLeaf, label: &str, depth: usize| SidebarItem::Tag {
-                        name: value.name,
-                        label: label.to_owned(),
-                        index: value.index,
-                        depth,
-                    };
-                    match filter {
-                        Some(filter) => {
-                            for (path, entry) in entries {
-                                if matches_ref(filter, &entry.name) {
-                                    items.push(leaf(entry, &path, 0));
-                                }
-                            }
+                    let mut leaf =
+                        |value: TagLeaf,
+                         label: &str,
+                         depth: usize,
+                         highlights: Vec<Range<usize>>| SidebarItem::Tag {
+                            name: value.name,
+                            label: label.to_owned(),
+                            index: value.index,
+                            depth,
+                            highlights,
+                        };
+                    match query {
+                        Some(query) => {
+                            let filtered = filter_tree(ref_tree(entries), query, scope);
+                            push_filtered_nodes(
+                                &mut rows,
+                                filtered.nodes,
+                                0,
+                                Section::Tags,
+                                None,
+                                &mut leaf,
+                            );
+                            filtered.matches
                         }
-                        None => push_ref_nodes(
-                            &mut items,
-                            ref_tree(entries),
-                            0,
-                            Section::Tags,
-                            None,
-                            &folded,
-                            &forced,
-                            &mut leaf,
-                        ),
+                        None => {
+                            match scope {
+                                Some(scope) => {
+                                    for (path, entry) in entries {
+                                        if matches(&entry.name, scope) {
+                                            rows.push(leaf(entry, &path, 0, Vec::new()));
+                                        }
+                                    }
+                                }
+                                None => push_ref_nodes(
+                                    &mut rows,
+                                    ref_tree(entries),
+                                    0,
+                                    Section::Tags,
+                                    None,
+                                    &folded,
+                                    &forced,
+                                    &mut leaf,
+                                ),
+                            }
+                            counts[Section::Tags.index()]
+                        }
                     }
                 }
                 // Stash rows keep `stash@{N}` order: the index is the identity.
                 Section::Stashes => {
                     for (index, name) in std::mem::take(&mut stashes).into_iter().enumerate() {
-                        items.push(SidebarItem::Stash { name, index });
+                        rows.push(SidebarItem::Stash { name, index });
                     }
+                    counts[Section::Stashes.index()]
                 }
                 // The submodule list is already sorted by path, which is the
                 // order a person reads it in; the name is the row's label.
                 Section::Submodules => {
                     for (index, submodule) in extras.submodules.iter().enumerate() {
-                        items.push(SidebarItem::Submodule {
+                        rows.push(SidebarItem::Submodule {
                             index,
                             name: submodule.name.clone(),
                             path: submodule.path.clone(),
@@ -637,13 +772,14 @@ impl Branches {
                             status: submodule.status,
                         });
                     }
+                    counts[Section::Submodules.index()]
                 }
                 // `git worktree list` order is the main worktree, then the
                 // registered ones; that is also the order that keeps the one
                 // the user is looking at on top.
                 Section::Worktrees => {
                     for (index, worktree) in extras.worktrees.iter().enumerate() {
-                        items.push(SidebarItem::Worktree {
+                        rows.push(SidebarItem::Worktree {
                             index,
                             label: worktree_label(worktree),
                             path: worktree.path.display().to_string(),
@@ -657,14 +793,12 @@ impl Branches {
                                 .is_some_and(|current| same_path(current, &worktree.path)),
                         });
                     }
+                    counts[Section::Worktrees.index()]
                 }
                 // Remote branches are grouped under their remote, which is the
                 // first path component of `origin/main`. A configured remote is
                 // listed even before anything was fetched from it.
                 Section::Remote => {
-                    if remote.is_empty() && remotes.is_empty() {
-                        continue;
-                    }
                     let groups = remote_groups(&remote, remotes);
                     // Row ids keep the whole section's natural order even when
                     // the filter hides the groups before this one.
@@ -676,40 +810,10 @@ impl Branches {
                             next_index += 1;
                         }
                     }
+                    let mut total = 0;
                     for group in groups {
-                        let count = match filter {
-                            Some(filter) => group
-                                .branches
-                                .iter()
-                                .filter(|name| matches_ref(filter, name))
-                                .count(),
-                            None => group.branches.len(),
-                        };
-                        if filter.is_some() && count == 0 {
-                            continue;
-                        }
-                        let collapsed = self
-                            .remote_groups
-                            .get(&group.name)
-                            .copied()
-                            .unwrap_or(false);
-                        items.push(SidebarItem::RemoteGroup {
-                            name: group.name.clone(),
-                            fetch_url: group.fetch_url.clone(),
-                            count,
-                            collapsed,
-                        });
-                        if collapsed {
-                            continue;
-                        }
-                        if group.branches.is_empty() {
-                            items.push(SidebarItem::Placeholder {
-                                text: t!("branch.empty.no_branches_fetched").to_string(),
-                                remote: group.name,
-                            });
-                            continue;
-                        }
                         let prefix = format!("{}/", group.name);
+                        let empty = group.branches.is_empty();
                         let entries: Vec<(String, RemoteLeaf)> = group
                             .branches
                             .into_iter()
@@ -731,26 +835,85 @@ impl Branches {
                                 )
                             })
                             .collect();
-                        let mut leaf = |value: RemoteLeaf, label: &str, depth: usize| {
-                            SidebarItem::RemoteBranch {
-                                name: value.name,
-                                label: label.to_owned(),
-                                index: value.index,
-                                depth,
-                                local_name: value.local_name,
-                                existing: value.existing,
+                        let mut leaf =
+                            |value: RemoteLeaf,
+                             label: &str,
+                             depth: usize,
+                             highlights: Vec<Range<usize>>| {
+                                SidebarItem::RemoteBranch {
+                                    name: value.name,
+                                    label: label.to_owned(),
+                                    index: value.index,
+                                    depth,
+                                    local_name: value.local_name,
+                                    existing: value.existing,
+                                    highlights,
+                                }
+                            };
+                        if let Some(query) = query {
+                            let filtered = filter_tree(ref_tree(entries), query, scope);
+                            if filtered.matches == 0 {
+                                continue;
                             }
+                            total += filtered.matches;
+                            rows.push(SidebarItem::RemoteGroup {
+                                name: group.name.clone(),
+                                fetch_url: group.fetch_url.clone(),
+                                count: filtered.matches,
+                                collapsed: false,
+                            });
+                            push_filtered_nodes(
+                                &mut rows,
+                                filtered.nodes,
+                                0,
+                                Section::Remote,
+                                Some(group.name.as_str()),
+                                &mut leaf,
+                            );
+                            continue;
+                        }
+
+                        let count = match scope {
+                            Some(scope) => entries
+                                .iter()
+                                .filter(|(_, entry)| matches(&entry.name, scope))
+                                .count(),
+                            None => entries.len(),
                         };
-                        match filter {
-                            Some(filter) => {
+                        if scope.is_some() && count == 0 {
+                            continue;
+                        }
+                        let collapsed = self
+                            .remote_groups
+                            .get(&group.name)
+                            .copied()
+                            .unwrap_or(false);
+                        rows.push(SidebarItem::RemoteGroup {
+                            name: group.name.clone(),
+                            fetch_url: group.fetch_url.clone(),
+                            count,
+                            collapsed,
+                        });
+                        if collapsed {
+                            continue;
+                        }
+                        if empty {
+                            rows.push(SidebarItem::Placeholder {
+                                text: t!("branch.empty.no_branches_fetched").to_string(),
+                                remote: group.name,
+                            });
+                            continue;
+                        }
+                        match scope {
+                            Some(scope) => {
                                 for (path, entry) in entries {
-                                    if matches_ref(filter, &entry.name) {
-                                        items.push(leaf(entry, &path, 0));
+                                    if matches(&entry.name, scope) {
+                                        rows.push(leaf(entry, &path, 0, Vec::new()));
                                     }
                                 }
                             }
                             None => push_ref_nodes(
-                                &mut items,
+                                &mut rows,
                                 ref_tree(entries),
                                 0,
                                 Section::Remote,
@@ -761,8 +924,29 @@ impl Branches {
                             ),
                         }
                     }
+                    match query {
+                        Some(_) => total,
+                        None => counts[Section::Remote.index()],
+                    }
                 }
+            };
+            if filtering && count == 0 {
+                continue;
             }
+            if filtering {
+                matched_refs += count;
+            }
+            items.push(SidebarItem::SectionHeader {
+                section,
+                count,
+                open: true,
+            });
+            items.extend(rows);
+        }
+        if query.is_some() && matched_refs == 0 {
+            items.push(SidebarItem::NoMatches {
+                text: t!("branch.filter.no_match").to_string(),
+            });
         }
         items
     }
@@ -836,6 +1020,7 @@ impl Branches {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
@@ -981,6 +1166,7 @@ mod tests {
                     upstream: Some("↑2 ↓1".into()),
                     upstream_gone: false,
                     upstream_note: None,
+                    highlights: Vec::new(),
                 },
                 SidebarItem::LocalBranch {
                     name: "topic".into(),
@@ -990,6 +1176,7 @@ mod tests {
                     upstream: None,
                     upstream_gone: true,
                     upstream_note: Some("The upstream branch was deleted on the remote".into()),
+                    highlights: Vec::new(),
                 },
                 SidebarItem::SectionHeader {
                     section: Section::Remote,
@@ -1140,6 +1327,7 @@ mod tests {
                     depth: 0,
                     local_name: Some("feature".into()),
                     existing: false,
+                    highlights: Vec::new(),
                 },
                 &SidebarItem::RemoteBranch {
                     name: "origin/HEAD".into(),
@@ -1148,6 +1336,7 @@ mod tests {
                     depth: 0,
                     local_name: None,
                     existing: false,
+                    highlights: Vec::new(),
                 },
                 &SidebarItem::RemoteBranch {
                     name: "origin/main".into(),
@@ -1156,6 +1345,7 @@ mod tests {
                     depth: 0,
                     local_name: Some("main".into()),
                     existing: true,
+                    highlights: Vec::new(),
                 },
             ]
         );
@@ -1305,6 +1495,7 @@ mod tests {
                     upstream: None,
                     upstream_gone: false,
                     upstream_note: None,
+                    highlights: Vec::new(),
                 },
                 SidebarItem::Folder {
                     key: "local:t3".into(),
@@ -1313,6 +1504,7 @@ mod tests {
                     open: true,
                     depth: 0,
                     section: Section::Local,
+                    highlights: Vec::new(),
                 },
                 SidebarItem::LocalBranch {
                     name: "t3/blame-view".into(),
@@ -1322,6 +1514,7 @@ mod tests {
                     upstream: None,
                     upstream_gone: false,
                     upstream_note: None,
+                    highlights: Vec::new(),
                 },
                 SidebarItem::LocalBranch {
                     name: "t3/fast-blame".into(),
@@ -1331,6 +1524,7 @@ mod tests {
                     upstream: None,
                     upstream_gone: false,
                     upstream_note: None,
+                    highlights: Vec::new(),
                 },
                 SidebarItem::SectionHeader {
                     section: Section::Remote,
@@ -1372,6 +1566,7 @@ mod tests {
             open: true,
             depth: 0,
             section: Section::Remote,
+            highlights: Vec::new(),
         }));
         let labels: Vec<String> = items
             .iter()
@@ -1428,6 +1623,7 @@ mod tests {
             open: true,
             depth: 0,
             section: Section::Local,
+            highlights: Vec::new(),
         }));
         assert_eq!(
             open.iter()
@@ -1529,6 +1725,154 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, ["t3/a"]);
+    }
+
+    #[test]
+    fn a_query_keeps_folders_open_and_counts_only_matches() {
+        let mut branches = Branches::default();
+        // A fold the user closed before typing must not hide a match.
+        branches.toggle_folder("local:feature".to_owned());
+        branches.set_query("BLE".to_owned());
+
+        let items = flatten(
+            &branches,
+            sidebar_data(
+                &["feature/ble-pairing", "feature/other", "main"],
+                &[],
+                &[],
+                &[],
+            ),
+        );
+
+        let header = items
+            .iter()
+            .find_map(|item| match item {
+                SidebarItem::SectionHeader {
+                    section: Section::Local,
+                    count,
+                    open,
+                } => Some((*count, *open)),
+                _ => None,
+            })
+            .expect("the local section heading");
+        assert_eq!(
+            header,
+            (1, true),
+            "the heading counts matches and the section is forced open"
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            SidebarItem::Folder { key, open: true, count: 1, .. } if key == "local:feature"
+        )));
+        let row = items
+            .iter()
+            .find_map(|item| match item {
+                SidebarItem::LocalBranch {
+                    label, highlights, ..
+                } => Some((label.clone(), highlights.clone())),
+                _ => None,
+            })
+            .expect("the matching branch row");
+        assert_eq!(
+            row,
+            ("ble-pairing".to_owned(), [0..3].to_vec()),
+            "the row shows its segment with the match highlighted"
+        );
+        assert!(
+            !items.iter().any(
+                |item| matches!(item, SidebarItem::LocalBranch { name, .. } if name == "feature/other")
+            ),
+            "a branch that does not match is hidden"
+        );
+
+        // Clearing the query brings the fold the user made back.
+        branches.set_query(String::new());
+        let restored = flatten(
+            &branches,
+            sidebar_data(
+                &["feature/ble-pairing", "feature/other", "main"],
+                &[],
+                &[],
+                &[],
+            ),
+        );
+        assert!(restored.iter().any(|item| matches!(
+            item,
+            SidebarItem::Folder { key, open: false, .. } if key == "local:feature"
+        )));
+    }
+
+    #[test]
+    fn a_query_filters_remotes_and_tags_case_insensitively() {
+        let mut branches = Branches::default();
+        branches.toggle_remote_group("origin".to_owned());
+        branches.set_query("feature/BLE".to_owned());
+
+        let items = flatten_with(
+            &branches,
+            sidebar_data(
+                &[],
+                &[
+                    "origin/feature/ble-pairing",
+                    "origin/main",
+                    "backup/feature/ble-x",
+                ],
+                &["feature/ble-tag"],
+                &[],
+            ),
+            &HashMap::new(),
+            &[],
+        );
+
+        let groups: Vec<(String, usize, bool)> = items
+            .iter()
+            .filter_map(|item| match item {
+                SidebarItem::RemoteGroup {
+                    name,
+                    count,
+                    collapsed,
+                    ..
+                } => Some((name.clone(), *count, *collapsed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("origin".to_owned(), 1, false),
+                ("backup".to_owned(), 1, false)
+            ],
+            "each remote counts its matches and is forced open"
+        );
+        let tag = items
+            .iter()
+            .find_map(|item| match item {
+                SidebarItem::Tag {
+                    label, highlights, ..
+                } => Some((label.clone(), highlights.clone())),
+                _ => None,
+            })
+            .expect("the matching tag");
+        assert_eq!(tag, ("feature/ble-tag".to_owned(), [0..11].to_vec()));
+    }
+
+    #[test]
+    fn a_query_with_no_match_hides_every_section_and_says_so() {
+        let mut branches = Branches::default();
+        branches.set_query("zzz".to_owned());
+
+        let items = flatten(
+            &branches,
+            sidebar_data(&["main"], &["origin/main"], &["v1"], &["stash@{0}: wip"]),
+        );
+
+        assert_eq!(
+            items,
+            vec![SidebarItem::NoMatches {
+                text: "No ref matches.".to_owned(),
+            }],
+            "no ref section keeps a heading when nothing matches"
+        );
     }
 
     #[test]

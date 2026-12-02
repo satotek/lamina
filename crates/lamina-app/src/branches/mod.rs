@@ -20,9 +20,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Size, Styled, UniformListScrollHandle, Window, actions, div, uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, ScrollStrategy, Size, Styled, Subscription,
+    UniformListScrollHandle, Window, actions, div, uniform_list,
 };
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{Icon, Sizable as _};
+use gpui_kit_assets::IconName;
 use lamina_core::repo::{SubmoduleInfo, WorktreeInfo};
 use lamina_core::session::OperationId;
 use lamina_core::{RefKind, RemoteInfo, UpstreamInfo};
@@ -41,6 +45,7 @@ use tree::{ItemCache, ScrollAnchor};
 // The sidebar is split into the parts a reader looks for: the flattened list,
 // the rows it draws, the branch forms, and the helper tables they share.
 mod dialogs;
+mod filter;
 mod operations;
 mod refs;
 mod rows;
@@ -154,6 +159,12 @@ impl Section {
             Section::Stashes => !design.show_stashes,
             Section::Submodules | Section::Worktrees => false,
         }
+    }
+
+    /// Whether the filter box's query narrows this section: only refs have a
+    /// short name to match.
+    fn is_ref(self) -> bool {
+        matches!(self, Section::Local | Section::Remote | Section::Tags)
     }
 
     /// Whether the repository has anything for this section.
@@ -280,6 +291,14 @@ pub(crate) struct Branches {
     /// ref as the scope; a filter on its own hides every ref that does not
     /// match and draws the matches by their whole path.
     filter: Option<String>,
+    /// The filter box's query, matched case-insensitively against ref short
+    /// names. Empty means no filtering.
+    query: String,
+    /// The filter box's state, created once with the view so the field keeps
+    /// its text and caret across frames.
+    filter_input: Option<Entity<InputState>>,
+    /// The filter field's change notifications. Dropped with the field.
+    _filter_events: Option<Subscription>,
     /// The folders the user folded, keyed by [`folder_key`]. A folder that is
     /// not in the set is open, so a folder seen for the first time shows its
     /// refs; the set lives with the view, like the sections' own folds.
@@ -518,6 +537,9 @@ impl Branches {
                     }
                 });
         }
+        if let Some(input) = self.filter_input.as_ref() {
+            column = column.child(filter_field(input, design));
+        }
         column = column.child(list);
         if let Some(menu) = self.drop_menu_overlay(design, entity) {
             column = column.child(menu);
@@ -636,6 +658,47 @@ impl Branches {
         self.filter = filter;
     }
 
+    /// Sets the filter box's query. A different query starts at the top of the
+    /// list: the row the user was looking at may not be in the result set, and
+    /// the first match is what they want to see.
+    pub(crate) fn set_query(&mut self, query: String) {
+        if self.query == query {
+            return;
+        }
+        self.query = query;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// Creates the filter box's field. It is built with the view rather than
+    /// on the first frame so its subscription exists before anything is typed.
+    pub(crate) fn install_filter(&mut self, window: &mut Window, cx: &mut Context<RepoView>) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("branch.filter.placeholder").to_string())
+                // Escape is the way out of a filter; the field clears itself
+                // and emits the change that rebuilds the list.
+                .clean_on_escape()
+        });
+        let events = cx.subscribe(
+            &input,
+            |view: &mut RepoView, _input, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let query = view
+                    .branches
+                    .filter_input
+                    .as_ref()
+                    .map(|input| input.read(cx).value().to_string())
+                    .unwrap_or_default();
+                view.branches.set_query(query);
+                cx.notify();
+            },
+        );
+        self.filter_input = Some(input);
+        self._filter_events = Some(events);
+    }
+
     pub(crate) fn toggle(&mut self, index: usize) {
         if let Some(collapsed) = self.collapsed.get_mut(index) {
             *collapsed = !*collapsed;
@@ -709,6 +772,36 @@ impl Branches {
     pub(crate) fn set_dialog_focus(&mut self, focus: FocusHandle) {
         self.dialog_focus = Some(focus);
     }
+}
+
+/// The field above the ref sections. The row draws the frame and the search
+/// glyph; the input itself is borderless so it reads as one control.
+fn filter_field(input: &Entity<InputState>, design: &Design) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .flex_none()
+        .w_full()
+        .h(design.px(26.0))
+        .px(design.px(7.0))
+        .mb(design.px(6.0))
+        .rounded(design.px(7.0))
+        .bg(design.field)
+        .border_1()
+        .border_color(design.border)
+        .child(
+            Icon::new(IconName::Search)
+                .with_size(design.px(12.0))
+                .text_color(design.muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(input).appearance(false).bordered(false).small()),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
