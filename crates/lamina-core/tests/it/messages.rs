@@ -485,3 +485,84 @@ fn merge_message_is_none_without_an_operation() {
     repo.git(&["merge", "--ff-only", "side"]);
     assert_eq!(repo.open().merge_message().expect("merge message"), None);
 }
+
+#[test]
+fn a_commit_template_is_read_as_written() {
+    let repo = TestRepo::new();
+    repo.write(
+        "message.txt",
+        "subject\n\n# Write your message here\n\nbody\n",
+    );
+    repo.git(&["config", "commit.template", "message.txt"]);
+
+    let template = repo
+        .open()
+        .commit_template()
+        .expect("read commit.template")
+        .expect("a template");
+    assert_eq!(
+        template.text, "subject\n\n# Write your message here\n\nbody\n",
+        "the editor shows the comments"
+    );
+    assert_eq!(template.comment, "#");
+}
+
+#[test]
+fn a_relative_commit_template_resolves_from_the_repository_root() {
+    let repo = TestRepo::new();
+    repo.write("template.txt", "from the root\n");
+    repo.git(&["config", "commit.template", "template.txt"]);
+    std::fs::create_dir_all(repo.path().join("sub")).expect("subdirectory");
+
+    // git expands `commit.template` before changing into the repository, so a
+    // command run in a subdirectory still finds the root's file.
+    let template = Repo::open(repo.path().join("sub"))
+        .expect("open from a subdirectory")
+        .commit_template()
+        .expect("read commit.template")
+        .expect("a template");
+    assert_eq!(template.text, "from the root\n");
+}
+
+#[test]
+fn the_comment_marker_follows_core_comment_char() {
+    let repo = TestRepo::new();
+    repo.write("template.txt", "; Write your message here\nsubject\n");
+    repo.git(&["config", "commit.template", "template.txt"]);
+    repo.git(&["config", "core.commentChar", ";"]);
+
+    let template = repo
+        .open()
+        .commit_template()
+        .expect("read commit.template")
+        .expect("a template");
+    assert_eq!(template.comment, ";");
+}
+
+#[test]
+fn a_missing_commit_template_is_not_an_error() {
+    let repo = TestRepo::new();
+    repo.git(&["config", "commit.template", "missing.txt"]);
+    assert_eq!(
+        repo.open().commit_template().expect("read commit.template"),
+        None,
+        "a broken template leaves the message box usable"
+    );
+}
+
+#[test]
+fn no_commit_template_reads_nothing() {
+    let repo = TestRepo::new();
+    assert_eq!(
+        repo.open().commit_template().expect("read commit.template"),
+        None
+    );
+
+    repo.write("empty.txt", "");
+    repo.git(&["config", "commit.template", "empty.txt"]);
+    assert_eq!(
+        repo.open().commit_template().expect("read commit.template"),
+        None,
+        "an empty template is no prefill"
+    );
+}

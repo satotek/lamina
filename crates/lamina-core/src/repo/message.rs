@@ -90,7 +90,10 @@ impl Repo {
     /// before that choice is made, with git's default `#`, so `auto` is read as
     /// `#`; once git does pick another character it records it in
     /// `core.commentChar`, and that value is used instead.
-    fn comment_prefix(&self) -> Vec<u8> {
+    ///
+    /// `commit_template` in the sibling module reports the same prefix, so a
+    /// template's instruction lines are recognised exactly as `MERGE_MSG`'s are.
+    pub(super) fn comment_prefix(&self) -> Vec<u8> {
         let repo = self.local();
         let config = repo.config_snapshot();
         let Some(value) = config.string("core.commentChar") else {
