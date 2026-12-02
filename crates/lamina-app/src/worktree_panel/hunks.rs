@@ -179,7 +179,9 @@ impl WorktreePanel {
                             div()
                                 .ml_2()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
                                 .text_size(design.px(11.5))
                                 .text_color(design.muted)
                                 .child(dir.to_owned()),
