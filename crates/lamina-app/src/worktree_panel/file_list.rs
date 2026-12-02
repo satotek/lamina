@@ -253,16 +253,9 @@ fn file_row(
         row.child(crate::ui::lfs_badge(&context.design))
     })
     .when_some(dir, |row, dir| {
-        row.child(
-            div()
-                .max_w(context.design.px(120.0))
-                .flex_none()
-                .truncate()
-                .text_size(context.design.px(11.0))
-                .text_color(context.design.muted)
-                .child(dir.to_owned()),
-        )
+        row.child(crate::ui::file_directory(dir, 120.0, &context.design))
     });
+    let row = crate::ui::path_tooltip(row, path.clone());
 
     let click_entity = context.entity.clone();
     let click_path = path.clone();

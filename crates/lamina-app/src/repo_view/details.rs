@@ -1065,19 +1065,12 @@ impl RepoView {
                             row.child(crate::ui::lfs_badge(&list_design))
                         })
                         .when_some(dir, |row, dir| {
-                            row.child(
-                                div()
-                                    .max_w(list_design.px(110.0))
-                                    .flex_none()
-                                    .truncate()
-                                    .text_size(list_design.px(11.0))
-                                    .text_color(list_design.muted)
-                                    .child(dir.to_owned()),
-                            )
+                            row.child(crate::ui::file_directory(dir, 110.0, &list_design))
                         })
                         .when_some(counts.get(index).and_then(Option::as_ref), |row, file| {
                             row.child(file_stat_label(file, &list_design))
                         });
+                        let row = crate::ui::path_tooltip(row, path.clone());
                         let click_entity = entity.clone();
                         let menu_entity = entity;
                         let menu_path = path.clone();
