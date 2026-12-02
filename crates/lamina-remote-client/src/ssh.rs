@@ -338,6 +338,18 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
+/// Stops a cancelled `ssh` without waiting for its output readers.
+///
+/// Killing `ssh` does not close its pipes while a process it started, such as
+/// a `ProxyCommand`, still holds them, so joining the readers could block for
+/// as long as that process lives. The output is discarded on cancel, so the
+/// reader threads are left to finish on their own when the pipes close.
+fn abandon(mut child: Child) -> Error {
+    let _ = child.kill();
+    let _ = child.wait();
+    Error::other("cancelled")
+}
+
 /// Runs one short remote command. `stdin_file` is streamed when uploading the
 /// helper; stdout and stderr are read on their own threads so a full pipe
 /// cannot stall the upload.
@@ -417,11 +429,7 @@ pub(crate) fn ssh_run(
     };
 
     if cancelled {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = stdout_thread.join();
-        let _ = stderr_thread.join();
-        return Err(Error::other("cancelled"));
+        return Err(abandon(child));
     }
 
     let status = if let Some(flag) = cancel {
@@ -433,11 +441,7 @@ pub(crate) fn ssh_run(
                 break status;
             }
             if flag.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
-                return Err(Error::other("cancelled"));
+                return Err(abandon(child));
             }
             thread::sleep(CANCEL_POLL_INTERVAL);
         }
