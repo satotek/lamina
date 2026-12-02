@@ -1263,17 +1263,10 @@ impl RepoView {
                     .child(ui::change_badge(file.kind, &list_design))
                     .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
                     .when_some(dir, |row, dir| {
-                        row.child(
-                            div()
-                                .max_w(list_design.px(110.0))
-                                .flex_none()
-                                .truncate()
-                                .text_size(list_design.px(11.0))
-                                .text_color(list_design.muted)
-                                .child(dir.to_owned()),
-                        )
+                        row.child(ui::file_directory(dir, 110.0, &list_design))
                     })
                     .child(file_stat_label(&file.stat, &list_design));
+                    let row = ui::path_tooltip(row, file.stat.path.clone());
                     row.cursor_pointer()
                         .on_click(move |_event, _window, cx| {
                             entity.update(cx, |this, cx| this.select_compare_file(index, cx));
