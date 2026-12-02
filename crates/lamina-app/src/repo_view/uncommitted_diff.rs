@@ -779,15 +779,11 @@ impl RepoView {
                                 .child(ui::change_badge(*change_kind, &list_design))
                                 .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
                                 .when_some(dir, |row, dir| {
-                                    row.child(
-                                        div()
-                                            .max_w(list_design.px(110.0))
-                                            .flex_none()
-                                            .truncate()
-                                            .text_size(list_design.px(11.0))
-                                            .text_color(list_design.muted)
-                                            .child(dir.to_owned()),
-                                    )
+                                    row.child(crate::ui::file_directory(
+                                        dir.to_owned(),
+                                        110.0,
+                                        &list_design,
+                                    ))
                                 })
                                 .into_any_element()
                             }
@@ -1012,7 +1008,9 @@ fn render_section(
                         div()
                             .ml_2()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
                             .text_size(design.px(11.5))
                             .text_color(design.muted)
                             .child(dir.to_owned()),

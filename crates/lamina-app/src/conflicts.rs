@@ -1642,15 +1642,11 @@ fn conflict_row(
     ))
     .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
     .when_some(dir, |row, dir| {
-        row.child(
-            div()
-                .max_w(colors.design.px(120.0))
-                .flex_none()
-                .truncate()
-                .text_size(colors.design.px(11.0))
-                .text_color(colors.design.muted)
-                .child(dir.to_owned()),
-        )
+        row.child(crate::ui::file_directory(
+            dir.to_owned(),
+            120.0,
+            &colors.design,
+        ))
     })
     .child(
         div()
@@ -1890,7 +1886,9 @@ impl Conflicts {
                         line.child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
                                 .text_size(colors.design.px(11.5))
                                 .text_color(colors.design.muted)
                                 .child(dir.to_owned()),
