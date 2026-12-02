@@ -22,13 +22,13 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, BorrowAppContext as _, Div, Font, Global, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement,
-    Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, StyledText,
-    UniformListScrollHandle, Window, canvas, div, list, point, prelude::FluentBuilder as _, px,
-    uniform_list,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    ParentElement, Pixels, ScrollHandle, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText, UniformListScrollHandle, Window, canvas,
+    div, list, point, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::Selectable as _;
-use gpui_component::scroll::Scrollbar;
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _};
 #[cfg(test)]
 use gpui_component::theme::Theme;
 use lamina_core::diff::{
@@ -450,6 +450,12 @@ pub struct DiffColors {
     pub whitespace: Hsla,
     /// Accent for the lines picked for a partial stage or discard.
     pub selection: Hsla,
+    /// The overview ruler's marks. The line tints are too faint at two pixels,
+    /// so the ruler uses the semantic addition and deletion colours, and the
+    /// accent for a replacement.
+    pub overview_added: Hsla,
+    pub overview_removed: Hsla,
+    pub overview_modified: Hsla,
     /// One colour per [`HighlightKind`], indexed by its discriminant.
     syntax: [Hsla; 16],
 }
@@ -500,6 +506,9 @@ impl DiffColors {
             gutter: design.diff_gutter_fg,
             whitespace: design.diff_whitespace,
             selection: design.accent,
+            overview_added: design.add_text,
+            overview_removed: design.remove_text,
+            overview_modified: design.accent,
             syntax,
         }
     }
@@ -808,6 +817,22 @@ pub fn diff_list_with_highlights(
         width,
     });
 
+    let jump: RowJump = {
+        let scroll = scroll.clone();
+        Rc::new(move |row, window, _cx| {
+            // Leave a couple of rows above the change, so it reads as a
+            // destination rather than as something cut off by the top edge.
+            scroll.scroll_to_item_strict_with_offset(
+                row,
+                ScrollStrategy::Top,
+                OVERVIEW_SCROLL_MARGIN,
+            );
+            window.refresh();
+        })
+    };
+    let viewport_height = scroll.viewport_bounds().size.height;
+    let ruler = overview_ruler(id, &source, viewport_height, jump, cx);
+
     let mut list = uniform_list(id, count, move |range: Range<usize>, _window, _cx| {
         range
             .map(|index| source.element(index, false))
@@ -818,6 +843,8 @@ pub fn diff_list_with_highlights(
     // horizontal one must pan the strip rather than nudge the list.
     list.style().restrict_scroll_to_axis = Some(true);
     let probe_handle = handle.clone();
+    let probe_scroll = scroll.clone();
+    let probe_height = f32::from(viewport_height);
 
     div()
         .relative()
@@ -826,7 +853,7 @@ pub fn diff_list_with_highlights(
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .child(list.with_scrollbar(scroll).flex_1().min_h_0())
+        .child(list.with_scrollbar(scroll).flex_1().min_h_0().child(ruler))
         .when(show_bar, |pane| {
             pane.child(crate::ui::h_scrollbar_tinted(
                 gpui::ElementId::Name(format!("{id}-hscroll").into()),
@@ -841,7 +868,8 @@ pub fn diff_list_with_highlights(
                 |_, _, _| (),
                 move |_, (), window, cx| {
                     let now = probe_handle.bounds().size.width;
-                    if (now - viewport).abs() > px(0.5) {
+                    let height = f32::from(probe_scroll.viewport_bounds().size.height);
+                    if (now - viewport).abs() > px(0.5) || (height - probe_height).abs() > 0.5 {
                         cx.notify(window.current_view());
                     }
                 },
@@ -1083,6 +1111,267 @@ fn list_items(rows: &[Row], split: bool) -> (usize, Option<Rc<[SplitRow]>>) {
     }
 }
 
+/// What an overview-ruler mark stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkKind {
+    Added,
+    Removed,
+    /// A removal and an addition in the same block: a replaced line.
+    Modified,
+}
+
+impl MarkKind {
+    /// Combines two touching changes. A block that both removes and adds text
+    /// reads as a modification, whichever layout produced it.
+    fn merge(self, other: Self) -> Self {
+        if self == other { self } else { Self::Modified }
+    }
+}
+
+/// One changed region of the diff, as a segment of the overview ruler.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    /// The first list item the change covers, used as the scroll target.
+    row: usize,
+    top: f32,
+    height: f32,
+    kind: MarkKind,
+}
+
+/// A mark is never shorter than this, so a one-line change still shows. Marks
+/// that would overlap once padded are merged into one.
+const MIN_MARK_HEIGHT: f32 = 2.0;
+
+/// The change each list item stands for, in the order the list draws them.
+///
+/// Headers, context and the bars of collapsed regions are `None`; they still
+/// count towards the total the marks are scaled against, because the scrollbar
+/// scrolls them too.
+fn overview_items(rows: &[Row], split: bool) -> Vec<Option<MarkKind>> {
+    if split {
+        split_rows(rows)
+            .iter()
+            .map(|pair| match pair {
+                SplitRow::Lines { old, new } => {
+                    let old = old
+                        .and_then(|index| line_at(rows, index))
+                        .map(|line| line.kind);
+                    let new = new
+                        .and_then(|index| line_at(rows, index))
+                        .map(|line| line.kind);
+                    match (old, new) {
+                        (Some(LineKind::Removed), Some(LineKind::Added)) => {
+                            Some(MarkKind::Modified)
+                        }
+                        (Some(LineKind::Removed), _) => Some(MarkKind::Removed),
+                        (_, Some(LineKind::Added)) => Some(MarkKind::Added),
+                        _ => None,
+                    }
+                }
+                SplitRow::Header { .. } | SplitRow::Gap { .. } => None,
+            })
+            .collect()
+    } else {
+        rows.iter()
+            .map(|row| match row {
+                Row::Line(line) => match line.kind {
+                    LineKind::Added => Some(MarkKind::Added),
+                    LineKind::Removed => Some(MarkKind::Removed),
+                    LineKind::Context => None,
+                },
+                Row::HunkHeader { .. } | Row::Gap { .. } | Row::Context(_) => None,
+            })
+            .collect()
+    }
+}
+
+/// The overview ruler's marks for `rows`, scaled to a strip `height` pixels
+/// tall.
+///
+/// Positions are proportional to the list item each change starts at, not to
+/// its line number: a collapsed region occupies one placeholder row, and the
+/// marks have to line up with what the scrollbar scrolls.
+fn overview_marks(rows: &[Row], split: bool, height: f32) -> Vec<Mark> {
+    if height <= 0.0 {
+        return Vec::new();
+    }
+    let items = overview_items(rows, split);
+    let total = items.len();
+    if total == 0 {
+        return Vec::new();
+    }
+
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut index = 0;
+    while index < total {
+        let Some(kind) = items[index] else {
+            index += 1;
+            continue;
+        };
+        let start = index;
+        let mut kind = kind;
+        index += 1;
+        // Touching changes are one region already, before the minimum height
+        // pushes their bars into each other.
+        while index < total {
+            match items[index] {
+                Some(next) => {
+                    kind = kind.merge(next);
+                    index += 1;
+                }
+                None => break,
+            }
+        }
+        push_mark(&mut marks, start, index, total, height, kind);
+    }
+    marks
+}
+
+/// Adds one change run to `marks`, padding it to [`MIN_MARK_HEIGHT`] and
+/// merging it with the previous mark when the padding makes them overlap.
+fn push_mark(
+    marks: &mut Vec<Mark>,
+    start: usize,
+    end: usize,
+    total: usize,
+    height: f32,
+    kind: MarkKind,
+) {
+    let top = start as f32 / total as f32 * height;
+    let bottom = end as f32 / total as f32 * height;
+    let mark_height = (bottom - top).max(MIN_MARK_HEIGHT).min(height);
+    let top = top.min(height - mark_height).max(0.0);
+    match marks.last_mut() {
+        Some(last) if top <= last.top + last.height => {
+            let bottom = (last.top + last.height).max(top + mark_height);
+            last.height = bottom.min(height) - last.top;
+            last.kind = last.kind.merge(kind);
+        }
+        _ => marks.push(Mark {
+            row: start,
+            top,
+            height: mark_height,
+            kind,
+        }),
+    }
+}
+
+/// Width of the overview ruler, and the gap it leaves to the scrollbar so a
+/// click never lands on the thumb.
+const OVERVIEW_WIDTH: f32 = 6.0;
+const OVERVIEW_GAP: f32 = 2.0;
+/// The smallest click target a mark gets, even though its bar is thinner.
+const OVERVIEW_HIT: f32 = 8.0;
+/// Rows left above a change that a mark's click scrolls to.
+const OVERVIEW_SCROLL_MARGIN: usize = 2;
+
+/// Scrolls the diff to a row when its mark is clicked.
+type RowJump = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The overview ruler's marks for one pane, rebuilt only when the rows or the
+/// viewport height they describe change.
+#[derive(Default)]
+struct OverviewRulers(HashMap<&'static str, OverviewRuler>);
+
+impl Global for OverviewRulers {}
+
+struct OverviewRuler {
+    content: u64,
+    split: bool,
+    height: f32,
+    marks: Rc<Vec<Mark>>,
+}
+
+fn overview_marks_cached(
+    id: &'static str,
+    rows: &Rc<Vec<Row>>,
+    split: bool,
+    height: f32,
+    cx: &mut App,
+) -> Rc<Vec<Mark>> {
+    if !cx.has_global::<OverviewRulers>() {
+        cx.set_global(OverviewRulers::default());
+    }
+    let content = rows_fingerprint(rows);
+    cx.update_global::<OverviewRulers, _>(|rulers, _| {
+        let entry = rulers.0.entry(id).or_insert_with(|| OverviewRuler {
+            content,
+            split,
+            height,
+            marks: Rc::new(overview_marks(rows, split, height)),
+        });
+        let stale =
+            entry.content != content || entry.split != split || (entry.height - height).abs() > 0.5;
+        if stale {
+            entry.content = content;
+            entry.split = split;
+            entry.height = height;
+            entry.marks = Rc::new(overview_marks(rows, split, height));
+        }
+        Rc::clone(&entry.marks)
+    })
+}
+
+fn mark_color(kind: MarkKind, colors: &DiffColors) -> Hsla {
+    match kind {
+        MarkKind::Added => colors.overview_added,
+        MarkKind::Removed => colors.overview_removed,
+        MarkKind::Modified => colors.overview_modified,
+    }
+}
+
+/// A thin strip of change marks beside the diff's scrollbar.
+///
+/// It overlays the list rather than taking width from it, so switching the
+/// ruler on never reflows the code. The strip stops short of the scrollbar's
+/// track, which keeps the thumb free for dragging.
+fn overview_ruler(
+    id: &'static str,
+    source: &Rows,
+    height: Pixels,
+    on_jump: RowJump,
+    cx: &mut App,
+) -> AnyElement {
+    let height = f32::from(height);
+    let marks = overview_marks_cached(id, &source.rows, source.style.split, height, cx);
+    let colors = source.colors;
+    let style = &source.style;
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(Scrollbar::width() + style.px(OVERVIEW_GAP))
+        .w(style.px(OVERVIEW_WIDTH))
+        .children(marks.iter().map(|mark| {
+            let on_jump = Rc::clone(&on_jump);
+            let row = mark.row;
+            let hit_height = mark.height.max(style.scale(OVERVIEW_HIT)).min(height);
+            let top = (mark.top + (mark.height - hit_height) / 2.0)
+                .clamp(0.0, (height - hit_height).max(0.0));
+            div()
+                .id(gpui::ElementId::named_usize("overview-mark", row))
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(top))
+                .h(px(hit_height))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    on_jump(row, window, cx)
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(mark.height))
+                        .rounded_full()
+                        .bg(mark_color(mark.kind, &colors)),
+                )
+        }))
+        .into_any_element()
+}
+
 /// The wrapped diff as a [`list`], which measures each row and only lays out
 /// the ones near the viewport.
 fn wrapped_list(id: &'static str, rows: Rows, count: usize, cx: &mut App) -> AnyElement {
@@ -1098,6 +1387,22 @@ fn wrapped_list(id: &'static str, rows: Rows, count: usize, cx: &mut App) -> Any
     // `list` is the scroll container itself and has no children, so the
     // overlay scrollbar goes beside it in a positioned container rather than
     // through [`WithScrollbar`], which takes a `uniform_list` handle.
+    let jump: RowJump = {
+        let state = state.clone();
+        Rc::new(move |row, window, _cx| {
+            // A measured list has no item offset, so start a couple of rows
+            // above the change to leave the same breathing room.
+            state.scroll_to(ListOffset {
+                item_ix: row.saturating_sub(OVERVIEW_SCROLL_MARGIN),
+                offset_in_item: px(0.0),
+            });
+            window.refresh();
+        })
+    };
+    let viewport_height = state.viewport_bounds().size.height;
+    let ruler = overview_ruler(id, &rows, viewport_height, jump, cx);
+    let probe_state = state.clone();
+    let probe_height = f32::from(viewport_height);
     div()
         .relative()
         .flex_1()
@@ -1110,6 +1415,22 @@ fn wrapped_list(id: &'static str, rows: Rows, count: usize, cx: &mut App) -> Any
             .size_full(),
         )
         .child(Scrollbar::vertical(&state).id(id))
+        .child(ruler)
+        // The marks need the viewport's height, which only layout knows, so
+        // ask for one more frame when it changed (first paint, resize).
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    let now = f32::from(probe_state.viewport_bounds().size.height);
+                    if (now - probe_height).abs() > 0.5 {
+                        cx.notify(window.current_view());
+                    }
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
         .into_any_element()
 }
 
@@ -2735,6 +3056,9 @@ mod tests {
         assert_eq!(colors.gutter, design.diff_gutter_fg);
         assert_eq!(colors.whitespace, design.diff_whitespace);
         assert_eq!(colors.selection, design.accent);
+        assert_eq!(colors.overview_added, design.add_text);
+        assert_eq!(colors.overview_removed, design.remove_text);
+        assert_eq!(colors.overview_modified, design.accent);
 
         for kind in [
             HighlightKind::Keyword,
@@ -2772,9 +3096,170 @@ mod tests {
         assert_ne!(light.added, dark.added);
         assert_ne!(light.removed, dark.removed);
         assert_ne!(light.header, dark.header);
+        assert_ne!(light.overview_added, dark.overview_added);
+        assert_ne!(light.overview_removed, dark.overview_removed);
         assert_ne!(
             light.syntax(HighlightKind::String),
             dark.syntax(HighlightKind::String)
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The overview ruler's marks.
+    // -----------------------------------------------------------------------
+
+    fn context_row() -> Row {
+        line(LineKind::Context, Some(1), Some(1), "context")
+    }
+
+    fn added_row() -> Row {
+        line(LineKind::Added, None, Some(1), "added")
+    }
+
+    fn removed_row() -> Row {
+        line(LineKind::Removed, Some(1), None, "removed")
+    }
+
+    #[test]
+    fn an_empty_diff_has_no_overview_marks() {
+        assert!(overview_marks(&[], false, 120.0).is_empty());
+        assert!(overview_marks(&[], true, 120.0).is_empty());
+        assert!(overview_marks(&[], false, 0.0).is_empty());
+
+        let rows = vec![header(), context_row()];
+        assert!(
+            overview_marks(&rows, false, 120.0).is_empty(),
+            "headers and context are not changes"
+        );
+    }
+
+    #[test]
+    fn a_single_change_is_a_mark_at_its_list_item() {
+        let rows = vec![header(), context_row(), added_row(), context_row()];
+        let marks = overview_marks(&rows, false, 80.0);
+
+        assert_eq!(marks.len(), 1, "one change, one mark");
+        assert_eq!(marks[0].kind, MarkKind::Added);
+        assert_eq!(
+            marks[0].row, 2,
+            "the mark points at the row the change starts on"
+        );
+        assert_eq!(marks[0].top, 40.0, "two rows in of four");
+        assert_eq!(marks[0].height, 20.0, "one row of four");
+    }
+
+    #[test]
+    fn adjacent_changes_merge_into_one_mark() {
+        let rows = vec![header(), added_row(), added_row(), context_row()];
+        let marks = overview_marks(&rows, false, 80.0);
+
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].kind, MarkKind::Added);
+        assert_eq!(marks[0].row, 1);
+        assert_eq!(marks[0].height, 40.0, "two of four rows");
+    }
+
+    #[test]
+    fn a_removal_followed_by_an_addition_reads_as_modified() {
+        let rows = vec![header(), removed_row(), added_row(), context_row()];
+        let marks = overview_marks(&rows, false, 80.0);
+
+        assert_eq!(marks.len(), 1, "one replaced line, one mark");
+        assert_eq!(marks[0].kind, MarkKind::Modified);
+        assert_eq!(marks[0].row, 1);
+    }
+
+    #[test]
+    fn a_one_line_change_stays_at_least_two_pixels_tall() {
+        // 1000 rows in an 80 pixel strip: one row is 0.08px, far below the
+        // minimum, so the mark is padded to MIN_MARK_HEIGHT.
+        let mut rows = vec![header()];
+        rows.extend((0..998).map(|_| context_row()));
+        rows.insert(500, added_row());
+
+        let marks = overview_marks(&rows, false, 80.0);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].height, MIN_MARK_HEIGHT);
+        assert!(marks[0].top <= 40.0 && marks[0].top + marks[0].height >= 40.0);
+    }
+
+    #[test]
+    fn marks_that_would_overlap_after_padding_are_merged() {
+        let mut rows = vec![header()];
+        rows.extend((0..20).map(|_| context_row()));
+        rows[10] = added_row();
+        rows[12] = removed_row();
+
+        let marks = overview_marks(&rows, false, 20.0);
+        assert_eq!(
+            marks.len(),
+            1,
+            "two changes with a single context row between them overlap once padded"
+        );
+        assert_eq!(marks[0].kind, MarkKind::Modified, "added and removed");
+        assert_eq!(marks[0].row, 10);
+        assert!(marks[0].top + marks[0].height <= 20.0);
+    }
+
+    #[test]
+    fn a_collapsed_region_takes_up_its_placeholder_row() {
+        let rows = vec![
+            Row::Gap { gap: 0, hidden: 40 },
+            header(),
+            context_row(),
+            added_row(),
+        ];
+        let marks = overview_marks(&rows, false, 80.0);
+
+        assert_eq!(marks.len(), 1);
+        assert_eq!(
+            marks[0].top, 60.0,
+            "the gap bar, header and context still occupy rows"
+        );
+        assert_eq!(marks[0].height, 20.0);
+    }
+
+    #[test]
+    fn a_mark_at_the_bottom_stays_inside_the_ruler() {
+        let mut rows = vec![header()];
+        rows.extend((0..10).map(|_| context_row()));
+        rows.push(added_row());
+
+        let marks = overview_marks(&rows, false, 20.0);
+        assert_eq!(marks.len(), 1);
+        assert!(marks[0].top >= 0.0);
+        assert!(marks[0].top + marks[0].height <= 20.0 + f32::EPSILON);
+    }
+
+    #[test]
+    fn side_by_side_pairs_a_replacement_as_modified() {
+        let rows = vec![header(), removed_row(), added_row(), context_row()];
+        let marks = overview_marks(&rows, true, 90.0);
+
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].kind, MarkKind::Modified);
+        assert_eq!(
+            marks[0].row, 1,
+            "side-by-side draws the pair as one list item"
+        );
+        assert_eq!(marks[0].top, 30.0, "item one of three");
+        assert_eq!(marks[0].height, 30.0);
+    }
+
+    #[test]
+    fn side_by_side_keeps_pure_additions_and_removals_apart() {
+        let rows = vec![
+            header(),
+            removed_row(),
+            added_row(),
+            added_row(),
+            context_row(),
+        ];
+        let pairs = overview_items(&rows, true);
+        // Pairs: header, (removed, added), (empty, added), context.
+        assert_eq!(
+            pairs,
+            vec![None, Some(MarkKind::Modified), Some(MarkKind::Added), None]
         );
     }
 
