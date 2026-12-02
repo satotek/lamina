@@ -12,12 +12,14 @@
 //! `in_progress.rs` reads details of an unfinished merge, rebase, cherry-pick,
 //! revert, bisect or `am`. `config.rs` reports every effective configuration
 //! value with the file and line that set it, without writing anything.
+//! `commit_template.rs` reads the message template `commit.template` names.
 //! `rewrite.rs` reads the tree, parents, author and message a commit rewrite
 //! has to reproduce.
 
 mod blame;
 mod bloom;
 mod commit_graph;
+mod commit_template;
 mod compare;
 mod config;
 mod conflicts;
@@ -46,6 +48,7 @@ pub use commit_graph::{
     CommitGraphAdvice, CommitGraphFacts, CommitGraphThresholds, DEFAULT_MIN_COMMITS,
     DEFAULT_MIN_WALK,
 };
+pub use commit_template::{CommitTemplate, resolve_template_path};
 pub use compare::{CompareFile, CompareMode, Comparison};
 pub use config::{
     ConfigEntry, ConfigFilePaths, ConfigIdentity, ConfigInclude, ConfigLayer, ConfigOrigin,

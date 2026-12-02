@@ -6,9 +6,12 @@
 //!
 //! The file lists live in [`file_list`], the diff and hunk rendering in
 //! [`hunks`], and the commit message box in [`commit_box`]; this module owns the
-//! state, the actions and the entry points.
+//! state, the actions and the entry points. The box's length rules and template
+//! comments live in [`commit_text`], its co-author completion in [`coauthor`].
 
+mod coauthor;
 mod commit_box;
+mod commit_text;
 mod file_list;
 mod hunks;
 mod ignore;
@@ -34,7 +37,7 @@ use lamina_core::session::{
 };
 use lamina_core::{ChangeKind, FileChange, RepoState, WorktreeStatus};
 
-use commit_box::{amend_head, commit_enabled, previous_message, trim_message};
+use commit_box::{amend_head, commit_enabled, message_for_commit, previous_message};
 use hunks::{panel_rows_expanded, picked_in_range, picked_selection};
 
 use crate::activity::ActivityKind;
@@ -455,6 +458,15 @@ pub struct WorktreePanel {
     /// Set when the merge ended; the next render clears the box if it still
     /// holds exactly the offered message.
     withdraw_merge_message: Option<String>,
+    /// `Co-authored-by` suggestions: the repository's recent authors and the
+    /// completion currently offered.
+    coauthors: coauthor::CoAuthorState,
+    /// `commit.template` was already looked for, so it is offered once per tab
+    /// instead of after every commit that clears the box.
+    template_loaded: bool,
+    /// The comment lines the template put in the box. `git commit -F -` keeps
+    /// them, so they are dropped explicitly when the message is committed.
+    template_comments: Vec<String>,
 
     /// The last submitted operation and why, for the notice after it finishes.
     pending: Option<(OperationId, PendingKind)>,
@@ -493,7 +505,16 @@ impl WorktreePanel {
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } => this.commit_worktree(cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.sync_coauthor_completion(cx);
+                    cx.notify()
+                }
+                // The suggestions belong to the box's focus; leaving it
+                // dismisses them instead of leaving a stale list on screen.
+                InputEvent::Blur => {
+                    this.worktree.coauthors.close();
+                    cx.notify()
+                }
                 _ => {}
             },
         ));
@@ -1651,12 +1672,72 @@ impl RepoView {
         self.worktree.set_amend(amend, previous, window, cx);
     }
 
+    /// Offers `commit.template` as the starting message, once per tab.
+    ///
+    /// The config and the file are read through gix on the background executor:
+    /// opening the repository again is a handful of small file reads, too much
+    /// for every render but cheap next to starting a session operation. The
+    /// result only fills an empty box, like `git commit` opening an editor on an
+    /// untouched message.
+    fn load_commit_template(&mut self, cx: &mut Context<Self>) {
+        if self.worktree.template_loaded {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        // A remote working tree is on another machine; there is no local
+        // `commit.template` to read for it.
+        let Some(workdir) = session.reader().workdir().map(std::path::Path::to_path_buf) else {
+            self.worktree.template_loaded = true;
+            return;
+        };
+        self.worktree.template_loaded = true;
+        cx.spawn(async move |this, cx| {
+            let template = cx
+                .background_executor()
+                .spawn(async move {
+                    lamina_core::repo::Repo::open(workdir)
+                        .ok()
+                        .and_then(|repo| repo.commit_template().ok().flatten())
+                })
+                .await;
+            let Some(template) = template else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                // A prepared merge message is what this commit is about; the
+                // template must not replace it.
+                if view.worktree.offered_merge_message.is_some() {
+                    return;
+                }
+                // Text typed while the file was being read wins, and taking it
+                // also means the template's own comment lines are not treated
+                // as this message's to remove.
+                let empty = view
+                    .worktree
+                    .message_input
+                    .as_ref()
+                    .is_none_or(|input| input.read(cx).value().trim().is_empty());
+                if !empty {
+                    return;
+                }
+                view.worktree.template_comments =
+                    commit_text::comment_lines(&template.text, &template.comment);
+                view.worktree.prefill = Some(template.text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn commit_worktree(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.as_ref() else {
             return;
         };
         let snapshot = session.snapshot();
-        let message = trim_message(&self.worktree.message(cx));
+        let message =
+            message_for_commit(&self.worktree.message(cx), &self.worktree.template_comments);
         let staged = snapshot.status.staged.len();
         if !commit_enabled(
             staged,
@@ -1879,6 +1960,7 @@ impl RepoView {
     ) -> AnyElement {
         self.worktree.flush_input(window, cx);
         self.worktree.ensure_focus(cx);
+        self.load_commit_template(cx);
 
         let design = Design::new(cx.theme(), Settings::get(cx));
         let Some(session) = self.session.as_ref() else {
