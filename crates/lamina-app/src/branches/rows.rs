@@ -1,13 +1,14 @@
 //! The rows the sidebar draws, the menus they offer, and the branch drop menu.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    Render, Stateful, StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div,
-    point, px,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled, StyledText, Window,
+    anchored, deferred, div, point, px,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -86,8 +87,9 @@ pub(super) fn item_element(
             open,
             depth,
             section,
+            highlights,
         } => folder_row(
-            key, segment, *count, *open, *depth, *section, design, entity,
+            key, segment, *count, *open, *depth, *section, highlights, design, entity,
         ),
         SidebarItem::RemoteGroup {
             name,
@@ -111,6 +113,7 @@ pub(super) fn item_element(
             upstream,
             upstream_gone,
             upstream_note,
+            highlights,
         } => local_row(
             name,
             label,
@@ -124,6 +127,7 @@ pub(super) fn item_element(
             pull_requests.note(),
             reveal.is_ref(RefKind::LocalBranch, name),
             hidden_refs.contains(&ref_full_name(RefKind::LocalBranch, name)),
+            highlights,
             enabled,
             busy,
             design,
@@ -136,6 +140,7 @@ pub(super) fn item_element(
             depth,
             local_name,
             existing: _,
+            highlights,
         } => remote_row(
             name,
             label,
@@ -144,6 +149,7 @@ pub(super) fn item_element(
             local_name.as_deref(),
             reveal.is_ref(RefKind::RemoteBranch, name),
             hidden_refs.contains(&ref_full_name(RefKind::RemoteBranch, name)),
+            highlights,
             enabled,
             busy,
             design,
@@ -154,12 +160,14 @@ pub(super) fn item_element(
             label,
             index,
             depth,
+            highlights,
         } => tag_row(
             name,
             label,
             *index,
             *depth,
             reveal.is_ref(RefKind::Tag, name),
+            highlights,
             enabled,
             busy,
             design,
@@ -223,6 +231,9 @@ pub(super) fn item_element(
         }
         SidebarItem::Placeholder { text, .. } => {
             empty_row_at(text, design.px(42.0), design).into_any_element()
+        }
+        SidebarItem::NoMatches { text } => {
+            empty_row_at(text, design.px(4.0), design).into_any_element()
         }
     }
 }
@@ -294,6 +305,7 @@ fn folder_row(
     open: bool,
     depth: usize,
     section: Section,
+    highlights: &[Range<usize>],
     design: &Design,
     entity: Entity<RepoView>,
 ) -> AnyElement {
@@ -344,7 +356,7 @@ fn folder_row(
             .flex_1()
             .min_w_0()
             .truncate()
-            .child(segment.to_owned()),
+            .child(label_content(segment, highlights, design)),
     )
     .child(
         div()
@@ -757,6 +769,7 @@ fn local_row(
     pull_request_note: Option<&str>,
     revealed: bool,
     hidden: bool,
+    highlights: &[Range<usize>],
     enabled: bool,
     busy: bool,
     design: &Design,
@@ -767,6 +780,7 @@ fn local_row(
         Some(style::glyph::BRANCH),
         label,
         crate::ui::RowState::NORMAL.head(active).revealed(revealed),
+        highlights,
         design,
     )
     .pl(design.px(depth as f32 * 14.0))
@@ -1155,6 +1169,7 @@ fn remote_row(
     local_name: Option<&str>,
     revealed: bool,
     hidden: bool,
+    highlights: &[Range<usize>],
     enabled: bool,
     busy: bool,
     design: &Design,
@@ -1164,6 +1179,7 @@ fn remote_row(
         ("remote-branch", index),
         label,
         crate::ui::RowState::NORMAL.revealed(revealed),
+        highlights,
         design,
     )
     .pl(design.px(42.0 + depth as f32 * 14.0));
@@ -1315,6 +1331,7 @@ fn tag_row(
     index: usize,
     depth: usize,
     revealed: bool,
+    highlights: &[Range<usize>],
     enabled: bool,
     busy: bool,
     design: &Design,
@@ -1328,6 +1345,7 @@ fn tag_row(
         Some(style::glyph::TAG),
         label,
         crate::ui::RowState::NORMAL.revealed(revealed),
+        highlights,
         design,
     )
     .pl(design.px(depth as f32 * 14.0))
@@ -1867,9 +1885,10 @@ fn row(
     id: impl Into<ElementId>,
     name: &str,
     state: crate::ui::RowState,
+    highlights: &[Range<usize>],
     design: &Design,
 ) -> Stateful<Div> {
-    row_with_icon(id, None, name, state, design)
+    row_with_icon(id, None, name, state, highlights, design)
 }
 
 fn row_with_icon(
@@ -1877,6 +1896,7 @@ fn row_with_icon(
     item_icon: Option<&'static [u8]>,
     name: &str,
     state: crate::ui::RowState,
+    highlights: &[Range<usize>],
     design: &Design,
 ) -> Stateful<Div> {
     let name = strip_stash_prefix(name);
@@ -1900,7 +1920,36 @@ fn row_with_icon(
         }
         None => row,
     };
-    row.child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+    row.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(label_content(name, highlights, design)),
+    )
+}
+
+/// A row label, with the parts the filter box matched painted in the accent.
+///
+/// The ranges index the label as drawn, so a row under a folder highlights the
+/// segment it shows rather than a range of the whole ref name.
+fn label_content(text: &str, highlights: &[Range<usize>], design: &Design) -> AnyElement {
+    if highlights.is_empty() {
+        return div().child(text.to_owned()).into_any_element();
+    }
+    let style = HighlightStyle {
+        background_color: Some(design.accent_soft),
+        color: Some(design.accent_text),
+        ..HighlightStyle::default()
+    };
+    let runs: Vec<(Range<usize>, HighlightStyle)> = highlights
+        .iter()
+        .cloned()
+        .map(|range| (range, style))
+        .collect();
+    div()
+        .child(StyledText::new(text.to_owned()).with_highlights(runs))
+        .into_any_element()
 }
 
 fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Icon {
@@ -2469,6 +2518,7 @@ mod tests {
                         None,
                         false,
                         true,
+                        &[],
                         false,
                         false,
                         &design,
@@ -2487,6 +2537,7 @@ mod tests {
                         None,
                         false,
                         true,
+                        &[],
                         false,
                         false,
                         &design,
@@ -2505,6 +2556,7 @@ mod tests {
                         None,
                         false,
                         true,
+                        &[],
                         false,
                         false,
                         &design,
@@ -2519,6 +2571,7 @@ mod tests {
                         true,
                         0,
                         Section::Local,
+                        &[],
                         &design,
                         self.repo.clone(),
                     ))

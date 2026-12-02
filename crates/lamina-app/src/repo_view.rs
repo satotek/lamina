@@ -690,6 +690,8 @@ impl RepoView {
         let title = launch.title();
         let entity = cx.weak_entity();
         let diff_options = history_diff_options(cx);
+        let mut branches = Branches::default();
+        branches.install_filter(window, cx);
 
         let mut view = Self {
             session: None,
@@ -701,7 +703,7 @@ impl RepoView {
             mode: MainMode::History,
             worktree: WorktreePanel::default(),
             entity,
-            branches: Branches::default(),
+            branches,
             branch_switcher: BranchSwitcher::default(),
             extra_lists: ExtraLists::default(),
             remote: Remote::default(),
