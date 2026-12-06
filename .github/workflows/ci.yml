@@ -159,7 +159,7 @@ jobs:
           git config --global user.email "ci@lamina.invalid"
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.10
+        uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-nextest@0.9.152
 
