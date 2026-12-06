@@ -115,7 +115,7 @@ jobs:
       # 0.23.4 is the revision exercised with Zig 0.17.1. install-action
       # resolves the @version from GitHub releases rather than floating latest.
       - name: Install cargo-zigbuild
-        uses: taiki-e/install-action@v2.90.10
+        uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-zigbuild@0.23.4
 
@@ -204,7 +204,7 @@ jobs:
       # The notices are generated here rather than checked in so they always
       # describe the lockfile that produced the binaries.
       - name: Install cargo-about
-        uses: taiki-e/install-action@v2.90.10
+        uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-about
 
