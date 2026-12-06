@@ -51,7 +51,7 @@ system-configuration = "0.8"
 # PAC scripts. `Win32_Foundation` supplies GlobalFree, which every buffer
 # WinHTTP hands out must be released with.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
 
 [dev-dependencies]
 # Integration tests import `lamina_core::test_support`, which is behind this
