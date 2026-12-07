@@ -39,8 +39,8 @@ flowchart LR
     term --> pty
 ```
 
-- **`crates/lamina-core`**: A UI-independent library that handles Git reads, command execution, session orchestration, graph layout, diff computation, partial patch generation, 3-way merge analysis, tree-sitter highlighting, encoding detection, file watching, and similar (`crates/lamina-core/src/lib.rs`). It does not depend on an external async runtime (such as tokio) either; concurrency is built only from `std::thread` and `std::sync::mpsc`.
-- **`crates/lamina-term`**: A UI-independent embedded terminal core built on `libghostty-vt` and `portable-pty` (`crates/lamina-term/src/lib.rs`). The library itself does not depend on GPUI (only `examples/demo.rs` and `dev-dependencies` reference `gpui`, for demonstration purposes).
+- **`crates/lamina-core`**: A UI-independent library that handles Git reads, command execution, session coordination, graph layout, diff computation, partial patch generation, 3-way merge analysis, tree-sitter highlighting, encoding detection, file watching, and similar (`crates/lamina-core/src/lib.rs`). It does not depend on an external async runtime (such as tokio) either; concurrency is built only from `std::thread` and `std::sync::mpsc`.
+- **`crates/lamina-term`**: A UI-independent embedded terminal core built on `libghostty-vt` and `portable-pty` (`crates/lamina-term/src/lib.rs`). The library itself does not depend on GPUI (only `examples/demo.rs` and `dev-dependencies` reference `gpui`, for checking the core in practice).
 - **`crates/lamina-app`**: The GPUI application that provides the `lamina` binary (`crates/lamina-app/Cargo.toml`, `crates/lamina-app/src/main.rs`). It uses `gpui-pre` (`=0.3.12`), `gpui-pre-platform`, and `gpui-component` (`0.9.1`). The dependency on `lamina-term` is toggled by the `terminal` feature, which is enabled by default.
 
 The dependency direction is always one-way, **`lamina-app` → `lamina-core` / `lamina-term`**, and there is no mutual dependency between `lamina-core` and `lamina-term`.
@@ -94,7 +94,7 @@ Events produced by `Session` (`SessionEvent`) are passed from background threads
 ```mermaid
 sequenceDiagram
     participant UI as "lamina-app (GPUI UI)"
-    participant Sess as "Session (orchestration)"
+    participant Sess as "Session (coordination)"
     participant Hist as "lamina-session-history"
     participant Stat as "lamina-session-status"
     participant Diff as "lamina-session-diff-0/1"

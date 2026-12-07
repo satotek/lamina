@@ -1,6 +1,6 @@
 # `lamina-core` module design
 
-`crates/lamina-core` is Lamina's UI-independent core library (`crates/lamina-core/src/lib.rs`). It does not depend on an external async runtime; it is built around standard-library threads and channels. Reads are separated into `gix` (`repo/`) and writes into the external `git` CLI (`git_cli/`), and `session/` arbitrates between them and serves the UI immutable snapshots.
+`crates/lamina-core` is Lamina's UI-independent core library (`crates/lamina-core/src/lib.rs`). It does not depend on an external async runtime; it is built around standard-library threads and channels. Reads are separated into `gix` (`repo/`) and writes into the external `git` CLI (`git_cli/`), and `session/` coordinates them and serves the UI immutable snapshots.
 
 ---
 
@@ -80,7 +80,7 @@ Provides the data model passed between the UI and the core modules (`crates/lami
 
 ---
 
-## 4. Session arbitration layer (`session/`)
+## 4. Session coordination layer (`session/`)
 
 `crates/lamina-core/src/session/` receives operations and requests from the UI, coordinates nine kinds of background threads (a ten-thread worker layout) and the file watcher, and publishes immutable `RepoSnapshot`s and `SessionEvent`s.
 
