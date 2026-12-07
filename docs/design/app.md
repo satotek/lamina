@@ -147,7 +147,7 @@ The graph drawn on the left of each commit history row is implemented as a GPUI 
   - Buttons, toggles, segments and row elements: `ui::button`, `ui::icon_button`, `ui::segmented`, `ui::section_header`, `ui::list_row`
   - Modals, dialogs and splits: `ui::confirm`, `ui::askpass_prompt`, `ui::modal`, `ui::split` (`clamp_fraction` and so on)
   - Special elements: `ui::terminal_grid` (embedded terminal rendering)
-- **Visual verification (`ui/gallery.rs`)**: launching with the `--gallery` flag opens a UI gallery window that lists buttons, badges, forms, dialogs, tone scales and so on, so you can check component appearance and breakage in both the light and dark themes without opening a real repository.
+- **Visual verification (`ui/gallery.rs`)**: launching with the `--gallery` flag opens a UI gallery window that lists buttons, badges, forms, dialogs, tone scales and so on, so you can check how components look, and whether their layout breaks, in both the light and dark themes without opening a real repository.
 
 ### 4.2 Theme, design tokens and fonts (`style.rs`, `component_theme.rs`, `assets.rs`)
 
