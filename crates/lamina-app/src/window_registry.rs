@@ -9,12 +9,16 @@
 
 use std::collections::HashSet;
 
-use gpui::{App, Global, QuitMode, WindowId};
+use gpui::{App, Entity, Global, QuitMode, Render, Window, WindowHandle, WindowId, WindowOptions};
 
 /// The windows Lamina opened and has not seen closed yet.
 #[derive(Default)]
 pub(crate) struct OpenWindows {
     ids: HashSet<WindowId>,
+    /// Windows requested through [`open`] that GPUI has not created yet. They
+    /// count as open: moving the last tab into a new window closes the old one
+    /// before the new one exists, and that must not end the app.
+    pending: usize,
 }
 
 impl Global for OpenWindows {}
@@ -37,10 +41,55 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+/// Opens a window, tracks it, and hands its handle to `opened`.
+///
+/// GPUI creates the window on a later turn of the foreground loop, so
+/// `opened` runs then, not before this returns. A window that fails to open is
+/// logged under `what`, never counts, and reaches `opened` as `None`; if it was
+/// the only one the app had, the app ends as it would after closing its last
+/// window.
+pub(crate) fn open<V: 'static + Render>(
+    what: &'static str,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    opened: impl FnOnce(Option<WindowHandle<V>>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    with_windows(cx, |windows| windows.pending += 1);
+    let task = cx.open_window(options, build);
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            with_windows(cx, |windows| windows.pending -= 1);
+            match result {
+                Ok(handle) => {
+                    track(handle.window_id(), cx);
+                    opened(Some(handle), cx);
+                }
+                Err(error) => {
+                    log::warn!("cannot open {what}: {error}");
+                    opened(None, cx);
+                    if with_windows(cx, |windows| should_quit(windows.open())) == Some(true) {
+                        cx.quit();
+                    }
+                }
+            }
+        });
+    })
+    .detach();
+}
+
 /// Adds a window the app opened to the list. A window whose `open_window` call
 /// failed never reaches this and so never counts.
 pub(crate) fn track(window: WindowId, cx: &mut App) {
     with_windows(cx, |windows| windows.ids.insert(window));
+}
+
+impl OpenWindows {
+    /// The windows that keep the app alive: created ones and requested ones.
+    fn open(&self) -> usize {
+        self.ids.len() + self.pending
+    }
 }
 
 /// Drops one closed window from the list and returns how many remain, or
@@ -50,7 +99,7 @@ fn forget(closed: WindowId, cx: &mut App) -> Option<usize> {
         if !windows.ids.remove(&closed) {
             return None;
         }
-        Some(windows.ids.len())
+        Some(windows.open())
     })
     .flatten()
 }
@@ -74,6 +123,21 @@ fn with_windows<R>(cx: &mut App, f: impl FnOnce(&mut OpenWindows) -> R) -> Optio
     Some(f(cx.global_mut::<OpenWindows>()))
 }
 
+/// Waits for a window a test asked `App::open_window` for. GPUI creates it on
+/// a later turn of the foreground loop, which a synchronous test only reaches
+/// by blocking on the task.
+#[cfg(test)]
+pub(crate) trait Opened<V> {
+    fn opened(self, cx: &gpui::TestAppContext) -> gpui::Result<WindowHandle<V>>;
+}
+
+#[cfg(test)]
+impl<V: 'static> Opened<V> for gpui::Task<gpui::Result<WindowHandle<V>>> {
+    fn opened(self, cx: &gpui::TestAppContext) -> gpui::Result<WindowHandle<V>> {
+        cx.foreground_executor().block_test(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +145,7 @@ mod tests {
 
     fn open(cx: &mut TestAppContext) -> AnyWindowHandle {
         cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| Empty)))
+            .opened(cx)
             .expect("open a test window")
             .into()
     }
@@ -138,6 +203,37 @@ mod tests {
         });
         assert_eq!(should_quit(0), !cfg!(target_os = "macos"));
         assert!(!should_quit(1));
+    }
+
+    /// GPUI creates a window on a later turn, so a tab moved into a new window
+    /// closes its old window first. The requested window has to keep the app
+    /// alive until it exists, and then count once it does.
+    #[gpui::test]
+    fn a_requested_window_keeps_the_app_alive_until_it_opens(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            init(cx);
+        });
+        let old = open(cx);
+        cx.update(|cx| track(old.window_id(), cx));
+
+        cx.update(|cx| {
+            super::open(
+                "a test window",
+                Default::default(),
+                |_, cx| cx.new(|_| Empty),
+                |handle, _| assert!(handle.is_some(), "the window opens"),
+                cx,
+            );
+            assert_eq!(forget(old.window_id(), cx), Some(1));
+            assert!(!should_quit(1));
+        });
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(count(cx), 1, "the new window is tracked once it exists");
+            assert_eq!(cx.global::<OpenWindows>().pending, 0);
+        });
     }
 
     /// A window whose `open_window` failed never reaches `track`, and neither

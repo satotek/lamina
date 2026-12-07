@@ -150,14 +150,6 @@ impl<V: EntityInputHandler + 'static> TerminalGrid<V> {
     }
 }
 
-impl<V: EntityInputHandler + 'static> IntoElement for TerminalGrid<V> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl<V: EntityInputHandler + 'static> Element for TerminalGrid<V> {
     type RequestLayoutState = ();
     type PrepaintState = Bounds<Pixels>;

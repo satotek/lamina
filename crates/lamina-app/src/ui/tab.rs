@@ -545,6 +545,7 @@ fn path_hint_in(path: &Path, home: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
 
     #[test]
     fn the_path_hint_folds_home_and_shortens_long_paths() {
@@ -639,6 +640,7 @@ mod tests {
                     },
                 )
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = gpui::VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();

@@ -195,6 +195,7 @@ impl Render for RowTip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
 
     #[test]
     fn selected_beats_revealed_beats_head() {
@@ -349,6 +350,7 @@ mod tests {
                     cx.new(|cx| Root::new(probe, window, cx))
                 })
             })
+            .opened(cx)
             .expect("a window");
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         paint(&mut cx);
@@ -458,6 +460,7 @@ mod tests {
                     cx.new(|cx| Root::new(probe, window, cx))
                 })
             })
+            .opened(cx)
             .expect("a window");
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         paint(&mut cx);

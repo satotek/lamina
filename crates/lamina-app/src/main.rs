@@ -85,7 +85,7 @@ mod worktree_panel;
 mod zoom;
 
 use gpui::{
-    App, AppContext as _, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size,
+    App, AppContext as _, Bounds, Window, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use gpui_platform::application;
@@ -328,7 +328,7 @@ fn open_window(launch: Option<Launch>, gallery: bool, mut debug: DebugLaunch, cx
         options
     };
 
-    let opened = cx.open_window(options, move |window, cx| {
+    let build = move |window: &mut Window, cx: &mut App| {
         settings::apply_theme(Some(window), cx);
         if gallery {
             if debug.has_repo_actions() {
@@ -346,13 +346,21 @@ fn open_window(launch: Option<Launch>, gallery: bool, mut debug: DebugLaunch, cx
             // layers and draws the client-side window border.
             cx.new(|cx| Root::new(content, window, cx))
         }
-    });
+    };
 
-    let handle = opened.expect("failed to open the Lamina window");
-    window_registry::track(handle.window_id(), cx);
-    if let Some(dialog) = window_dialog {
-        debug_launch::open_window_dialog(handle.into(), dialog, cx);
-    }
+    window_registry::open(
+        "the Lamina window",
+        options,
+        build,
+        move |handle, cx| {
+            if let Some(handle) = handle
+                && let Some(dialog) = window_dialog
+            {
+                debug_launch::open_window_dialog(handle.into(), dialog, cx);
+            }
+        },
+        cx,
+    );
 }
 
 /// The X11 window icon. Wayland draws its icon from the desktop file, and

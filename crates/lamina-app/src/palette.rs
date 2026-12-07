@@ -805,6 +805,7 @@ fn is_word_start(label: &[char], position: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
 
     fn candidates(labels: &[&'static str]) -> Vec<Candidate<'static>> {
         labels
@@ -969,6 +970,7 @@ mod tests {
                     cx.new(|cx| gpui_component::Root::new(host, window, cx))
                 })
             })
+            .opened(cx)
             .expect("a window");
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();

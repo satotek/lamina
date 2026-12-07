@@ -1321,6 +1321,7 @@ fn line_counts(file: &FileStat) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
 
     fn oid(byte: u8) -> Oid {
         format!("{byte:02x}")
@@ -1620,16 +1621,18 @@ mod tests {
         let measured: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
         let probe_slot = measured.clone();
         let probe_repo = view.clone();
-        let probe_window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let probe = cx.new(|_| DetailsProbe {
-                    repo: probe_repo,
-                    bounds: probe_slot,
-                });
-                cx.new(|cx| Root::new(probe, window, cx))
+        let probe_window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    let probe = cx.new(|_| DetailsProbe {
+                        repo: probe_repo,
+                        bounds: probe_slot,
+                    });
+                    cx.new(|cx| Root::new(probe, window, cx))
+                })
             })
-            .expect("probe window")
-        });
+            .opened(cx)
+            .expect("probe window");
         let mut pcx = VisualTestContext::from_window(probe_window.into(), cx);
         pcx.update(|window, cx| window.draw(cx).clear(cx));
         let collapsed = measured
