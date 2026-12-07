@@ -127,7 +127,7 @@ See [docs/building.md](docs/building.md) for platform-specific prerequisites, Li
 
 ## Links
 
-- [Design documentation (Japanese)](docs/design/README.md)
+- [Design documentation](docs/design/README.md)
 - [Building from source](docs/building.md)
 - [Packaging](packaging/README.md)
 
