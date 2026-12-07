@@ -1034,6 +1034,7 @@ pub(crate) fn worktree_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
 
     #[test]
     fn the_rename_dialog_renames_the_remote_only_when_asked() {
@@ -1166,6 +1167,7 @@ mod tests {
                     cx.new(|cx| Root::new(view, window, cx))
                 })
             })
+            .opened(cx)
             .expect("repo window");
         let view = slot.borrow().clone().expect("the repository view");
         let mut vcx = VisualTestContext::from_window(window.into(), cx);

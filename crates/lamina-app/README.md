@@ -44,7 +44,7 @@ DISPLAY=:99 RUST_LOG=info LAMINA_SMOKE=1 direnv exec . cargo run -p lamina-app -
 
 ## Dependencies: `gpui-pre`
 
-`gpui` is published on crates.io under `gpui-pre` / `gpui-pre-platform`, so [Cargo.toml](Cargo.toml) renames `gpui-pre` to `gpui` to match `gpui-component` (`0.9.1`). Two constraints to preserve:
+`gpui` is published on crates.io under `gpui-pre` / `gpui-pre-platform`, so [Cargo.toml](Cargo.toml) renames `gpui-pre` to `gpui` to match `gpui-component` (`0.13.0`). Two constraints to preserve:
 
 - `gpui-platform` (`gpui-pre-platform`) must keep the `font-kit`, `wayland`, and `x11` features enabled; otherwise macOS loses text rendering or Linux opens in headless mode without creating a window.
-- `gpui-pre` is a pinned pre-release snapshot (`=0.3.12`), so keep `Cargo.lock` committed.
+- `gpui-pre` is a pinned pre-release snapshot (`=0.3.16`), so keep `Cargo.lock` committed.

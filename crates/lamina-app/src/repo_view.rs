@@ -3746,6 +3746,7 @@ mod tests {
     mod terminal_tests {
         use super::*;
         use crate::actions::ToggleTerminal;
+        use crate::window_registry::Opened as _;
         use gpui::{QuitMode, VisualTestContext};
         use gpui_component::ThemeMode;
         use lamina_term::{TermKey, TermKeyAction, TermKeyEvent, TermModifiers};
@@ -3972,12 +3973,15 @@ mod tests {
             cx.update(prepare_app);
             let repo = ScratchRepo::new();
             let repo_work = repo.work();
-            let repo_view = cx.update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| RepoView::new(Launch::open_quiet(&repo_work, None), window, cx))
+            let launch = Launch::open_quiet(&repo_work, None);
+            let repo_view = cx
+                .update(|cx| {
+                    cx.open_window(Default::default(), move |window, cx| {
+                        cx.new(|cx| RepoView::new(launch, window, cx))
+                    })
                 })
-                .expect("repo window")
-            });
+                .opened(cx)
+                .expect("repo window");
             let view = repo_view.root(cx).expect("the window's root view");
             let mut rcx = VisualTestContext::from_window(repo_view.into(), cx);
             rcx.update(|window, cx| {
@@ -4031,16 +4035,18 @@ mod tests {
             let button_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
             let probe_bounds = button_bounds.clone();
             let probe_repo = view.clone();
-            let probe_win = rcx.update(|_, cx| {
-                cx.open_window(Default::default(), |window, cx| {
-                    let probe = cx.new(|_| ButtonProbe {
-                        repo: probe_repo,
-                        bounds: probe_bounds,
-                    });
-                    cx.new(|cx| Root::new(probe, window, cx))
+            let probe_win = rcx
+                .update(|_, cx| {
+                    cx.open_window(Default::default(), |window, cx| {
+                        let probe = cx.new(|_| ButtonProbe {
+                            repo: probe_repo,
+                            bounds: probe_bounds,
+                        });
+                        cx.new(|cx| Root::new(probe, window, cx))
+                    })
                 })
-                .expect("probe window")
-            });
+                .opened(cx)
+                .expect("probe window");
             let mut pcx = VisualTestContext::from_window(probe_win.into(), cx);
             pcx.update(|window, cx| window.draw(cx).clear(cx));
 

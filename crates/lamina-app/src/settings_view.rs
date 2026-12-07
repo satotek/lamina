@@ -538,6 +538,7 @@ impl Render for SettingsDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
     use gpui::VisualTestContext;
 
     struct Probe;
@@ -566,6 +567,7 @@ mod tests {
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open a window");
         window
             .update(cx, |_, window, _| window.activate_window())

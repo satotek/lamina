@@ -2295,6 +2295,7 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
+    use crate::window_registry::Opened as _;
     use std::rc::Rc;
 
     use super::*;
@@ -2458,12 +2459,14 @@ mod tests {
             crate::actions::bind(cx);
         });
 
+        let launch = Launch::open_quiet(&dir, None);
         let repo_win = cx
             .update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| RepoView::new(Launch::open_quiet(&dir, None), window, cx))
+                cx.open_window(Default::default(), move |window, cx| {
+                    cx.new(|cx| RepoView::new(launch, window, cx))
                 })
             })
+            .opened(cx)
             .expect("repo window");
         let repo_view = repo_win.root(cx).expect("repo root");
 
@@ -2595,6 +2598,7 @@ mod tests {
                     cx.new(|cx| Root::new(probe, window, cx))
                 })
             })
+            .opened(cx)
             .expect("probe window");
         let mut vcx = VisualTestContext::from_window(probe_win.into(), cx);
         vcx.update(|window, cx| {
@@ -2619,19 +2623,24 @@ mod tests {
         let badge_bg: gpui::Background = test_design().accent_soft.into();
         vcx.update(|window, _| {
             let scale = window.scale_factor();
-            let badge_quads: Vec<_> = window
+            // GPUI paints a rounded quad as its interior plus four edge
+            // strips, each masked to its part but all carrying the pill's
+            // bounds, so one badge is one distinct set of bounds.
+            let mut badge_bounds: Vec<_> = window
                 .painted_quads()
                 .into_iter()
                 .filter(|quad| quad.background == badge_bg)
+                .map(|quad| quad.bounds)
                 .collect();
+            badge_bounds.dedup();
             assert_eq!(
-                badge_quads.len(),
+                badge_bounds.len(),
                 3,
                 "all three trailing PR badges (and the upstream markers before them) must remain visible"
             );
-            for (i, quad) in badge_quads.iter().enumerate() {
+            for (i, bounds) in badge_bounds.iter().enumerate() {
                 let row_right = rows[i].right();
-                let badge_right = px(quad.bounds.right().as_f32() / scale);
+                let badge_right = px(bounds.right().as_f32() / scale);
                 assert!(
                     badge_right <= row_right - px(16.0),
                     "row {i} trailing content ({badge_right:?}) overlapped the 16px scrollbar zone (row right {row_right:?})"
@@ -2671,12 +2680,14 @@ mod tests {
             crate::actions::bind(cx);
         });
 
+        let launch = Launch::open_quiet(&dir, None);
         let repo_win = cx
             .update(|cx| {
-                cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| RepoView::new(Launch::open_quiet(&dir, None), window, cx))
+                cx.open_window(Default::default(), move |window, cx| {
+                    cx.new(|cx| RepoView::new(launch, window, cx))
                 })
             })
+            .opened(cx)
             .expect("repo window");
 
         repo_win

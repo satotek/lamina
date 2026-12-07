@@ -1826,6 +1826,9 @@ fn format_exit_status(status: Option<&ExitStatus>) -> (String, BadgeTone) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the window tests wait for a window, and they need a Unix PTY.
+    #[cfg(not(windows))]
+    use crate::window_registry::Opened as _;
 
     #[test]
     fn keystroke_mapping_covers_escape_ctrl_c_arrows_and_fallback() {
@@ -2131,25 +2134,27 @@ mod tests {
         let tab_switches = Rc::new(Cell::new(0isize));
         let tab_switches_clone = tab_switches.clone();
 
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let probe = cx.new(|cx| {
-                    let workspace_focus = cx.focus_handle();
-                    let sibling_focus = cx.focus_handle();
-                    let parent = workspace_focus.clone();
-                    let panel =
-                        cx.new(|cx| TerminalPanel::new_quiet(workdir, parent, None, window, cx));
-                    TabProbe {
-                        workspace_focus,
-                        sibling_focus,
-                        panel,
-                        tab_switches: tab_switches_clone,
-                    }
-                });
-                cx.new(|cx| Root::new(probe, window, cx))
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    let probe = cx.new(|cx| {
+                        let workspace_focus = cx.focus_handle();
+                        let sibling_focus = cx.focus_handle();
+                        let parent = workspace_focus.clone();
+                        let panel = cx
+                            .new(|cx| TerminalPanel::new_quiet(workdir, parent, None, window, cx));
+                        TabProbe {
+                            workspace_focus,
+                            sibling_focus,
+                            panel,
+                            tab_switches: tab_switches_clone,
+                        }
+                    });
+                    cx.new(|cx| Root::new(probe, window, cx))
+                })
             })
-            .expect("open root window")
-        });
+            .opened(cx)
+            .expect("open root window");
 
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         let (panel, sibling_focus) = vcx.update(|window, cx| {
@@ -2447,32 +2452,34 @@ mod tests {
             Rc::new(RefCell::new(Vec::new()));
         let close_reasons_cb = close_reasons.clone();
 
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let probe = cx.new(|cx| {
-                    let parent_focus = cx.focus_handle();
-                    let on_close: CloseHandler = Rc::new(move |reason, window, cx| {
-                        close_reasons_cb.borrow_mut().push(reason);
-                        let _ = (window, cx);
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    let probe = cx.new(|cx| {
+                        let parent_focus = cx.focus_handle();
+                        let on_close: CloseHandler = Rc::new(move |reason, window, cx| {
+                            close_reasons_cb.borrow_mut().push(reason);
+                            let _ = (window, cx);
+                        });
+                        let panel = cx.new(|cx| {
+                            TerminalPanel::new_quiet(
+                                workdir,
+                                parent_focus.clone(),
+                                Some(on_close),
+                                window,
+                                cx,
+                            )
+                        });
+                        ShortcutProbe {
+                            parent_focus,
+                            panel,
+                        }
                     });
-                    let panel = cx.new(|cx| {
-                        TerminalPanel::new_quiet(
-                            workdir,
-                            parent_focus.clone(),
-                            Some(on_close),
-                            window,
-                            cx,
-                        )
-                    });
-                    ShortcutProbe {
-                        parent_focus,
-                        panel,
-                    }
-                });
-                cx.new(|cx| Root::new(probe, window, cx))
+                    cx.new(|cx| Root::new(probe, window, cx))
+                })
             })
-            .expect("open window")
-        });
+            .opened(cx)
+            .expect("open window");
 
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         let (panel, parent_focus) = vcx.update(|window, cx| {

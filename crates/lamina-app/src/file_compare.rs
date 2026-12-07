@@ -2478,8 +2478,8 @@ impl CompareView {
             .relative()
             .child(body);
         if overlays {
-            for side in 0..2 {
-                if !res.present[side] {
+            for (side, &present) in res.present.iter().enumerate().take(2) {
+                if !present {
                     body_area =
                         body_area.child(missing_pane_overlay(side as f32 / 2.0, 1.0 / 2.0, design));
                 }
@@ -2784,8 +2784,8 @@ impl CompareView {
             .relative()
             .child(body);
         if !show_images {
-            for side in 0..3 {
-                if !res.present[side] {
+            for (side, &present) in res.present.iter().enumerate().take(3) {
+                if !present {
                     body_area =
                         body_area.child(missing_pane_overlay(side as f32 / 3.0, 1.0 / 3.0, design));
                 }
@@ -4086,6 +4086,7 @@ fn format_entry_sizes(entry: &FolderCompareEntry, is_three_way: bool) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
     use tempfile::TempDir;
 
     #[test]
@@ -4325,6 +4326,7 @@ mod tests {
                     cx.new(|cx| gpui_component::Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = gpui::VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -4410,6 +4412,7 @@ mod tests {
                     cx.new(|cx| gpui_component::Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = gpui::VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -4661,6 +4664,7 @@ mod tests {
                     },
                 )
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = gpui::VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();

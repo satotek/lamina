@@ -1954,18 +1954,22 @@ pub(crate) fn open_tabs_window(
         options.icon = crate::linux_window_icon();
         options
     };
-    let opened = cx.open_window(options, move |window, cx| {
-        crate::settings::apply_theme(Some(window), cx);
-        let content = cx.new(|cx| Workspace::new_with_tabs(launches, clamped, debug, window, cx));
-        cx.new(|cx| Root::new(content, window, cx))
-    });
-    match opened {
-        Ok(handle) => {
-            crate::window_registry::track(handle.window_id(), cx);
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-        }
-        Err(error) => log::warn!("cannot open a repository window: {error}"),
-    }
+    crate::window_registry::open(
+        "a repository window",
+        options,
+        move |window, cx| {
+            crate::settings::apply_theme(Some(window), cx);
+            let content =
+                cx.new(|cx| Workspace::new_with_tabs(launches, clamped, debug, window, cx));
+            cx.new(|cx| Root::new(content, window, cx))
+        },
+        |handle, cx| {
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        },
+        cx,
+    );
 }
 
 /// Opens a standalone Compare window for `target`.
@@ -1991,18 +1995,21 @@ pub(crate) fn open_compare_window(target: CompareTarget, window_size: (f32, f32)
         options.icon = crate::linux_window_icon();
         options
     };
-    let opened = cx.open_window(options, move |window, cx| {
-        crate::settings::apply_theme(Some(window), cx);
-        let content = cx.new(|cx| Workspace::new_with_compare(target, window, cx));
-        cx.new(|cx| Root::new(content, window, cx))
-    });
-    match opened {
-        Ok(handle) => {
-            crate::window_registry::track(handle.window_id(), cx);
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-        }
-        Err(error) => log::warn!("cannot open a compare window: {error}"),
-    }
+    crate::window_registry::open(
+        "a compare window",
+        options,
+        move |window, cx| {
+            crate::settings::apply_theme(Some(window), cx);
+            let content = cx.new(|cx| Workspace::new_with_compare(target, window, cx));
+            cx.new(|cx| Root::new(content, window, cx))
+        },
+        |handle, cx| {
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        },
+        cx,
+    );
 }
 
 /// Restores open windows and their tabs at startup when `restore_last_repository`
@@ -2101,6 +2108,7 @@ fn is_current(current: Option<&Path>, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window_registry::Opened as _;
     use gpui::VisualTestContext;
     use gpui_component::Root;
     use lamina_core::test_support::TestRepo;
@@ -2234,6 +2242,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -2400,6 +2409,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -2672,6 +2682,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -2800,6 +2811,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         wait_for_session(&mut visual_cx);
@@ -2867,6 +2879,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         wait_for_session(&mut visual_cx);
@@ -2950,6 +2963,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -3025,6 +3039,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         wait_for_session(&mut visual_cx);
@@ -3115,6 +3130,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -3171,6 +3187,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -3224,6 +3241,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -3308,6 +3326,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -3401,6 +3420,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();
@@ -3560,6 +3580,7 @@ mod tests {
                     cx.new(|cx| Root::new(workspace, window, cx))
                 })
             })
+            .opened(cx)
             .expect("open window");
         let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
         visual_cx.run_until_parked();

@@ -126,6 +126,9 @@ impl Global for CurrentRepository {}
 struct OpenConfigWindow {
     window: Option<AnyWindowHandle>,
     view: Option<WeakEntity<GitConfigView>>,
+    /// GPUI creates a window on a later turn, so a second command in between
+    /// would find no window to raise and open another.
+    opening: bool,
 }
 
 impl Global for OpenConfigWindow {}
@@ -221,11 +224,21 @@ fn open(cx: &mut App) {
         cx.activate(true);
         return;
     }
+    if cx
+        .try_global::<OpenConfigWindow>()
+        .is_some_and(|window| window.opening)
+    {
+        return;
+    }
+    if cx.has_global::<OpenConfigWindow>() {
+        cx.global_mut::<OpenConfigWindow>().opening = true;
+    }
 
     let bounds = Bounds::centered(None, crate::zoom::window_size(WIDTH, HEIGHT, cx), cx);
     let view_slot: Rc<RefCell<Option<Entity<GitConfigView>>>> = Rc::new(RefCell::new(None));
     let slot = view_slot.clone();
-    let opened = cx.open_window(
+    crate::window_registry::open(
+        "the git config window",
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(crate::style::window_titlebar(
@@ -242,21 +255,22 @@ fn open(cx: &mut App) {
             *slot.borrow_mut() = Some(view.clone());
             cx.new(|cx| gpui_component::Root::new(view, window, cx))
         },
-    );
-
-    match opened {
-        Ok(handle) => {
-            crate::window_registry::track(handle.window_id(), cx);
+        move |handle, cx| {
             let view = view_slot.borrow_mut().take().map(|view| view.downgrade());
             if cx.has_global::<OpenConfigWindow>() {
                 let global = cx.global_mut::<OpenConfigWindow>();
-                global.window = Some(handle.into());
-                global.view = view;
+                global.opening = false;
+                if let Some(handle) = handle {
+                    global.window = Some(handle.into());
+                    global.view = view;
+                }
             }
-            cx.activate(true);
-        }
-        Err(error) => log::warn!("cannot open the git config window: {error}"),
-    }
+            if handle.is_some() {
+                cx.activate(true);
+            }
+        },
+        cx,
+    );
 }
 
 pub(crate) struct GitConfigView {

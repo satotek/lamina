@@ -374,14 +374,6 @@ struct TerminalCanvasElement {
     view: Entity<TerminalView>,
 }
 
-impl IntoElement for TerminalCanvasElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TerminalCanvasElement {
     type RequestLayoutState = ();
     type PrepaintState = Bounds<Pixels>;
@@ -791,7 +783,8 @@ fn slice_utf16(s: &str, range: Range<usize>) -> String {
 fn main() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(960.0), px(620.0)), cx);
-        let _ = cx.open_window(
+        // Dropping the task would cancel the window before GPUI creates it.
+        cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..WindowOptions::default()
@@ -802,7 +795,8 @@ fn main() {
                 window.focus(&focus_handle, cx);
                 view
             },
-        );
+        )
+        .detach();
         cx.activate(true);
     });
 }
