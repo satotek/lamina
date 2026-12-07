@@ -4,7 +4,7 @@ GPUI desktop front end for Lamina (binary: `lamina`).
 
 It opens repositories through `lamina_core::session::Session` on background threads and renders the latest immutable `RepoSnapshot` without running Git work on the UI thread. Embedded terminal support is enabled by default via the `terminal` Cargo feature (`lamina-term`); pass `--no-default-features` to build without it.
 
-See [docs/building.md](../../docs/building.md) for build instructions and [docs/design/app.md](../../docs/design/app.md) for the application design notes (in Japanese).
+See [docs/building.md](../../docs/building.md) for build instructions and [docs/design/app.md](../../docs/design/app.md) for the application design notes.
 
 ## Usage
 

@@ -1,10 +1,10 @@
-# Lamina 設計ドキュメント
+# Lamina Design Documentation
 
-Lamina は Rust と GPUI で構築された軽量・クロスプラットフォームの Git クライアントである。大規模リポジトリでも高速に動作すること、Git の正確な挙動（フック、署名、認証ヘルパー、設定、LFS など）を維持すること、UI 非依存のコアと GPUI ベースの UI レイヤーを明確に分離することを設計の軸としている。本ディレクトリでは、ワークスペース全体のアーキテクチャおよび各クレートのモジュール設計をまとめる。
+Lamina is a lightweight, cross-platform Git client built with Rust and GPUI. Its design rests on three goals: stay fast on large repositories, preserve Git's exact behavior (hooks, signing, credential helpers, configuration, LFS and so on), and keep a clear split between a UI-independent core and the GPUI-based UI layer. This directory describes the architecture of the whole workspace and the module design of each crate.
 
-| ドキュメント | 対象 | 概要 |
+| Document | Scope | Contents |
 | --- | --- | --- |
-| [architecture.md](architecture.md) | 全体アーキテクチャ | 設計目標・非目標、クレート構成と依存方向、`gix` 読取 / `git` CLI 書込の方針、スレッド・データフロー、エラー設計、テスト戦略、プラットフォーム固有事項 |
-| [core.md](core.md) | `lamina-core` | リポジトリ読取（`repo/`）、`git` CLI 実行（`git_cli/`）、セッション調停（`session/`）、グラフレイアウト（`graph/`）、差分・パッチ・マージ・ハイライト等のモジュール別設計 |
-| [app.md](app.md) | `lamina-app` | GPUI UI レイヤー（ビュー構成、仮想化リスト、グラフ描画、状態管理、キーマップ、コマンド・設定 UI） |
-| [terminal.md](terminal.md) | `lamina-term` / ターミナルパネル | `lamina-term`（`libghostty-vt` + `portable-pty` ベースの UI 非依存ターミナルコア）と組み込みターミナルパネル |
+| [architecture.md](architecture.md) | Overall architecture | Goals and non-goals, crate layout and dependency direction, the `gix`-for-reads / `git`-CLI-for-writes policy, threads and data flow, error design, test strategy, platform specifics |
+| [core.md](core.md) | `lamina-core` | Per-module design: repository reads (`repo/`), `git` CLI execution (`git_cli/`), session coordination (`session/`), graph layout (`graph/`), diff, patch, merge, highlighting and more |
+| [app.md](app.md) | `lamina-app` | The GPUI UI layer (view structure, virtualized lists, graph rendering, state management, keymap, command and settings UI) |
+| [terminal.md](terminal.md) | `lamina-term` / terminal panel | `lamina-term` (a UI-independent terminal core built on `libghostty-vt` and `portable-pty`) and the embedded terminal panel |

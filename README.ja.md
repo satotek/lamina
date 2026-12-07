@@ -127,7 +127,7 @@ cargo build --release -p lamina-app --no-default-features
 
 ## 関連ドキュメント
 
-- [設計ドキュメント（日本語）](docs/design/README.md)
+- [設計ドキュメント（英語）](docs/design/README.md)
 - [ビルド手順（英語）](docs/building.md)
 - [パッケージング手順（英語）](packaging/README.md)
 
