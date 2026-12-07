@@ -2,9 +2,22 @@
   description = "Lamina — GPUI performance validation (phase 0)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # nixpkgs moves its default rustc weeks after a Rust release, while CI takes
+  # rustup's stable and GPUI adopts new std APIs as soon as they stabilise.
+  # rust-overlay builds the toolchain from rust-toolchain.toml, so the dev
+  # shell compiles with the same release as CI; `nix flake update
+  # rust-overlay` is how it moves to a newer stable.
+  inputs.rust-overlay = {
+    url = "github:oxalica/rust-overlay";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -12,12 +25,25 @@
         "aarch64-darwin"
         "x86_64-darwin"
       ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              overlays = [ rust-overlay.overlays.default ];
+            }
+          )
+        );
     in
     {
       devShells = forAllSystems (
         pkgs:
         let
+          # cargo, rustc, clippy and rustfmt as one toolchain.
+          rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+
           # Parallel agents build in separate worktrees. One shared target
           # directory keeps a single copy of the dependency builds (GPUI is
           # ~600 crates, several GB) instead of one per worktree. Cargo gives a
@@ -61,10 +87,7 @@
           # Rust toolchain alone and leaves cc, the SDK and xcrun to Xcode.
           darwinShell = pkgs.mkShellNoCC {
             packages = with pkgs; [
-              cargo
-              clippy
-              rustc
-              rustfmt
+              rustToolchain
               # libghostty-vt 1.0.1 requires Zig 0.17 to build from source.
               zig_0_17
             ];
@@ -81,8 +104,7 @@
 
           linuxShell = pkgs.mkShell {
             packages = with pkgs; [
-              cargo
-              clippy
+              rustToolchain
               # fc-list/fc-match for checking what the headless GUI can render.
               fontconfig
               # CJK coverage for the Xvfb checks: without it Japanese text in a
@@ -94,8 +116,6 @@
               # `git log %G?` on SSH-signed commits need a Nix one.
               openssh
               pkg-config
-              rustc
-              rustfmt
               xvfb
               # libghostty-vt 1.0.1 requires Zig 0.17 to build from source.
               zig_0_17
