@@ -1,93 +1,93 @@
-# `lamina-core` モジュール設計
+# `lamina-core` module design
 
-`crates/lamina-core` は Lamina の UI 非依存コアライブラリである（`crates/lamina-core/src/lib.rs`）。外部の非同期ランタイムに依存せず、標準ライブラリのスレッドとチャネルを中心に構成される。読取は `gix`（`repo/`）、書込は外部 `git` CLI（`git_cli/`）へ分離し、それらを `session/` が調停して不変スナップショットとして UI へ供給する。
-
----
-
-## 1. 共通型・エラー型（`types.rs`, `error.rs`）
-
-### 責務
-UI とコア各モジュール間で受け渡すデータモデル（`crates/lamina-core/src/types.rs`）および統一エラー型（`crates/lamina-core/src/error.rs`）を提供する。
-
-### 主要な型
-- `Oid`: `gix::ObjectId` の再エクスポート。
-- `CommitInfo`: コミット一覧表示用の軽量所有型（`id`, `parents`, `summary`, `author_name`, `author_email`, `author_time`, `committer_time`, `shallow_boundary`）。
-- `RefKind` / `RefInfo` / `HeadInfo`: ブランチ・タグおよび HEAD の状態（`Branch { short_name, target }` または `Detached { target }`）。unborn ブランチでは `target` が `None` になる。
-- `ChangeKind` / `FileChange` / `WorktreeStatus`: 差分・ステージング状態（`staged` と `unstaged` の 2 分割）。
-- `TreeEntryKind` / `TreeEntry`: ツリーブラウザ用のエントリ表現（`File`, `Directory`, `Symlink`, `Submodule`）。
-- `StashInfo` / `ReflogKind` / `ReflogEntry` / `RemoteInfo` / `UpstreamInfo` / `RepoState` / `ConflictEntry` / `CommitStat`。
-- `Error` / `Result<T, E = Error>`: `Io`, `Gix`, `GitCommand`, `NotARepository`, `Other`。
-
-### 設計上の判断・制約
-- `ReflogKind::parse` は Git 自身が生成する定型プレフィックス（`"commit (amend)"`, `"checkout: moving from "`, `"rebase (finish)"` 等）をリテラル一致で分類し、マッチしないものは `ReflogKind::Other` として生メッセージ表示へ回す（推測による誤分類を避けるため）。
-- `Error` は機能別バリアントを持たず、`GitCommand` のみ引数・終了コード・`stderr` を構造化して保持する。
+`crates/lamina-core` is Lamina's UI-independent core library (`crates/lamina-core/src/lib.rs`). It does not depend on an external async runtime; it is built around standard-library threads and channels. Reads are separated into `gix` (`repo/`) and writes into the external `git` CLI (`git_cli/`), and `session/` arbitrates between them and serves the UI immutable snapshots.
 
 ---
 
-## 2. リポジトリ読取層（`repo/`）
+## 1. Shared types and error type (`types.rs`, `error.rs`)
 
-`crates/lamina-core/src/repo/` は `gix::ThreadSafeRepository` を保持する `Repo`（`repo/mod.rs`）を起点とし、各サブモジュールで読み取り機能を分担する。`Repo` は `Clone` が低コストでスレッド間共有可能であり、`CommitDiffCache`（`Arc<Mutex<CommitDiffCache>>`）を共有してコミット行数統計（`stat.rs`）と変更ファイル一覧の重複ツリーウォークを防ぐ。
+### Responsibility
+Provides the data model passed between the UI and the core modules (`crates/lamina-core/src/types.rs`) and the unified error type (`crates/lamina-core/src/error.rs`).
 
-| サブモジュール | 責務・主要型 / 関数 | アルゴリズム・性能上の工夫と制約 |
+### Main types
+- `Oid`: a re-export of `gix::ObjectId`.
+- `CommitInfo`: a lightweight owned type for the commit list (`id`, `parents`, `summary`, `author_name`, `author_email`, `author_time`, `committer_time`, `shallow_boundary`).
+- `RefKind` / `RefInfo` / `HeadInfo`: branches, tags, and HEAD state (`Branch { short_name, target }` or `Detached { target }`). On an unborn branch, `target` is `None`.
+- `ChangeKind` / `FileChange` / `WorktreeStatus`: diff and staging state (split into `staged` and `unstaged`).
+- `TreeEntryKind` / `TreeEntry`: entry representation for the tree browser (`File`, `Directory`, `Symlink`, `Submodule`).
+- `StashInfo` / `ReflogKind` / `ReflogEntry` / `RemoteInfo` / `UpstreamInfo` / `RepoState` / `ConflictEntry` / `CommitStat`.
+- `Error` / `Result<T, E = Error>`: `Io`, `Gix`, `GitCommand`, `NotARepository`, `Other`.
+
+### Design decisions and constraints
+- `ReflogKind::parse` classifies the boilerplate prefixes Git itself generates (`"commit (amend)"`, `"checkout: moving from "`, `"rebase (finish)"`, etc.) by literal match, and anything that does not match falls through to `ReflogKind::Other` and is shown as the raw message (to avoid misclassification by guessing).
+- `Error` has no per-feature variants; only `GitCommand` keeps the arguments, exit code, and `stderr` in structured form.
+
+---
+
+## 2. Repository read layer (`repo/`)
+
+`crates/lamina-core/src/repo/` starts from `Repo` (`repo/mod.rs`), which holds a `gix::ThreadSafeRepository`, and splits read functionality across submodules. `Repo` is cheap to `Clone` and can be shared across threads; it shares a `CommitDiffCache` (`Arc<Mutex<CommitDiffCache>>`) so that commit line statistics (`stat.rs`) and the changed-file list do not walk the tree twice.
+
+| Submodule | Responsibility / main types and functions | Algorithmic and performance choices and constraints |
 | --- | --- | --- |
-| `repo/mod.rs` | `Repo::open`, `workdir`, `git_dir`, `working_tree_encoding` | `attributes_only` で `.gitattributes` の `working-tree-encoding` を取得。index が無い bare リポジトリでは `None` にフォールバックする |
-| `repo/log.rs`<br>`repo/log/walk.rs`<br>`repo/log/path.rs` | `CommitWalk`, `walk_commits_with`, `walk_commits_from_refs_with`, `PathWalk`, `Shallow` | `gix` 標準の topological walk は走査完了まで最初の 1 件を返さないため、独自の増分ウォーク（`walk.rs`）を実装。commit-graph の generation number で先行入次数パスを制限し、最新コミットから即座に yield しつつ `--date-order`（`DateKey`: `(committer_time, Reverse<insertion_order>, node)`）を維持する。`refs/notes/` や `refs/bisect/` 等の内部名前空間はレーン肥大化を防ぐため除外。`shallow_commits()` で境界を検出し `shallow_boundary` を付与する |
-| `repo/commit_graph.rs` | `CommitGraphAdvice`, `CommitGraphFacts`, `CommitGraphThresholds` | ウォーク準備時間（既定 `DEFAULT_MIN_WALK = 500ms`）と未カバーコミット数（`DEFAULT_MIN_COMMITS = 50_000`, `STALE_FRACTION = 5`）から `Missing` / `Stale` を判定し、UI へ `git commit-graph write` の提案通知のみを出す（自動書込はしない） |
-| `repo/bloom.rs` | `CommitGraphBloom`, `BloomKeys` | `gix-commitgraph` が未対応の `BIDX` / `BDAT` チャンク（changed-path Bloom filter）を直接読み取る。Murmur3（`SEED0`, `SEED1`）でパスを検査し、非 ASCII・切り詰め（`0xff`）・欠損・非 v1 レイヤーでは安全側（`true` = 変更あり得る）に倒してツリー比較へフォールバックする |
-| `repo/history.rs` | `PathHistory`, `PathHistoryEntries` | `PathWalk`（`log/path.rs`）と `CommitGraphBloom` を組み合わせて特定パス・ディレクトリの履歴を辿る。`PathWalk` は全到達グラフを保持せず入次数カウンタのみを持ち、commit-graph がある場合は密な `u32` `Position` で参照してメモリ使用量を抑える |
-| `repo/renames.rs` | `renames::apply`（ツリー変更リスト上のリネーム検出） | `CommitDiffCache` の 1 回のツリーウォーク結果を行数集計とファイル一覧で共有するため実装。同一 blob ID の即時ペアリングに加え、準備済み blob キャッシュ、サイズ比・行ハッシュ多重集合交差による事前絞り込み、最大スコア確定時の早期打ち切り、共通先頭/末尾行の事前除去により大規模マージでの比較回数を抑える |
-| `repo/blame.rs` | `Blame`, `BlameCommit`, `BlameHunk`, `Repo::blame_with` | `gix-blame` と `git blame --incremental`（`git_cli/blame.rs`）のハイブリッド。`gix-blame` は途中キャンセル不可・shallow 境界停止不可・深い履歴で低速という制約があるため、**shallow クローン**・**blob サイズ > `GIX_MAX_BLOB_BYTES` (64 KiB)**・**第一親深さ > `GIX_MAX_DEPTH` (256)** のいずれかで `git` CLI へ切り替える（LFS ポインタ解決にも対応） |
-| `repo/content_search.rs` | `ContentSearchQuery`, `ContentSearchMode` (`-S` / `-G`), `ContentSearchProgress` | `PathWalk` 順に第一親とのツリー差分を走査して文字列・正規表現マッチを検索。キャンセルチェックと進捗報告に対応 |
-| `repo/status.rs` | `Repo::status`, `Repo::status_incremental` | `gix` の `status()` で `TreeIndex`（`staged`）と `IndexWorktree`（`unstaged`）を分離。コンフリクト項目は二重表示を避けるため `staged` 側から除去し `unstaged` の `Conflicted` に一本化。変更パス数 <= `MAX_INCREMENTAL_PATHS` (1000) かつ `.gitignore` / `.gitattributes` / `.gitmodules` やリポジトリルートを含まない場合は差分パスのみ再計算して前回結果へマージする |
-| `repo/conflicts.rs`<br>`repo/in_progress.rs` | `RepoState`, `ConflictEntry`, `InProgressDetails`, `RebaseOnto` | `MERGE_HEAD`, `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`, `AM` 等の状態・進行中コミット・リベース先情報を読み取り、マージ設定から `ConflictStyle` を解決する |
-| `repo/compare.rs`<br>`repo/range.rs` | `Comparison`, `CompareMode` (`TwoDot` / `ThreeDot`), `SelectionRange`, `plan_selection_range` | 任意 2 コミットのツリー比較（`ThreeDot` は `merge_base` 起点）、先後コミット数算出、複数選択コミット範囲の比較計画（隣接・不連続・起点解釈）を行う |
-| `repo/config.rs` | `GitConfig`, `ConfigEntry`, `ConfigLayer`, `ConfigOrigin`, `WELL_KNOWN_KEYS`, `validate_key_name` | ローカル・グローバル・システム・`includeIf` を含む実効設定値を、定義元ファイルパス・行番号・条件付きインクルード情報とともに読み取る（書込は一切行わない） |
-| `repo/stat.rs` | `CommitStat`, `CommitDiffCache` | コミットと第一親（または空ツリー）間の追加・削除行数を集計。バイナリや LFS ポインタは行数計算対象外とする |
-| `repo/tree.rs` | ツリーエントリ一覧・blob 読込 | コミット時点のディレクトリ一覧とサイズ取得（LFS ポインタ検出含む） |
-| `repo/message.rs` | コミット・マージメッセージ読取 | コミットメッセージ全文および `MERGE_MSG` 等の取得 |
-| `repo/reflog.rs` | `ReflogEntry` | `HEAD` と各ローカルブランチの reflog を最新順・上限付きで読み取る |
-| `repo/remotes.rs`<br>`repo/upstream.rs` | `RemoteInfo`, `UpstreamInfo`, `UpstreamTarget` | リモート設定一覧および各ローカルブランチの tracking ブランチと ahead/behind 件数を算出 |
-| `repo/submodules.rs`<br>`repo/worktrees.rs` | `SubmoduleInfo`, `SubmoduleStatus`, `WorktreeInfo` | サブモジュール状態と linked worktree 一覧の取得 |
-| `repo/lfs.rs` | リポジトリ内 LFS 解決 | `common_dir` と blob からの `LfsPointer` 解決 |
-| `repo/signature.rs` | `CommitSignature`, `SignatureFormat`, `SignatureValidity`, `classify_signature_armor` | コミットヘッダの `gpgsig` / `gpgsig-sha256` と armored ブロック種別（GPG / SSH / X.509）を `gix` で高速判定。検証自体は `git_cli/signature.rs` が行う |
+| `repo/mod.rs` | `Repo::open`, `workdir`, `git_dir`, `working_tree_encoding` | Reads `working-tree-encoding` from `.gitattributes` with `attributes_only`. Falls back to `None` for bare repositories without an index |
+| `repo/log.rs`<br>`repo/log/walk.rs`<br>`repo/log/path.rs` | `CommitWalk`, `walk_commits_with`, `walk_commits_from_refs_with`, `PathWalk`, `Shallow` | Because `gix`'s standard topological walk does not return the first entry until the walk has finished, a custom incremental walk (`walk.rs`) is implemented. The commit-graph generation number limits the leading in-degree path, so it yields from the newest commit immediately while preserving `--date-order` (`DateKey`: `(committer_time, Reverse<insertion_order>, node)`). Internal namespaces such as `refs/notes/` and `refs/bisect/` are excluded so that lanes do not proliferate. `shallow_commits()` detects the boundary and attaches `shallow_boundary` |
+| `repo/commit_graph.rs` | `CommitGraphAdvice`, `CommitGraphFacts`, `CommitGraphThresholds` | Decides `Missing` / `Stale` from the walk preparation time (default `DEFAULT_MIN_WALK = 500ms`) and the number of uncovered commits (`DEFAULT_MIN_COMMITS = 50_000`, `STALE_FRACTION = 5`), and only shows the UI a suggestion to run `git commit-graph write` (it never writes automatically) |
+| `repo/bloom.rs` | `CommitGraphBloom`, `BloomKeys` | Reads the `BIDX` / `BDAT` chunks (changed-path Bloom filter) directly, which `gix-commitgraph` does not support. Paths are tested with Murmur3 (`SEED0`, `SEED1`); for non-ASCII paths, truncated paths (`0xff`), missing data, and non-v1 layers it falls to the safe side (`true` = might have changed) and falls back to a tree comparison |
+| `repo/history.rs` | `PathHistory`, `PathHistoryEntries` | Combines `PathWalk` (`log/path.rs`) with `CommitGraphBloom` to follow the history of a specific path or directory. `PathWalk` does not keep the whole reachable graph, only in-degree counters, and when a commit-graph exists it refers to them through the dense `u32` `Position` to keep memory use down |
+| `repo/renames.rs` | `renames::apply` (rename detection over a tree change list) | Implemented so that the single tree walk of `CommitDiffCache` is shared between the line-count tally and the file list. Besides immediate pairing of identical blob IDs, it limits comparisons in large merges with a prepared blob cache, pre-filtering by size ratio and multiset intersection of line hashes, early exit once the maximum score is settled, and prior removal of common leading/trailing lines |
+| `repo/blame.rs` | `Blame`, `BlameCommit`, `BlameHunk`, `Repo::blame_with` | A hybrid of `gix-blame` and `git blame --incremental` (`git_cli/blame.rs`). Because `gix-blame` cannot be cancelled midway, cannot stop at shallow boundaries, and is slow on deep history, it switches to the `git` CLI on any of: **shallow clone**, **blob size > `GIX_MAX_BLOB_BYTES` (64 KiB)**, **first-parent depth > `GIX_MAX_DEPTH` (256)** (it also handles LFS pointer resolution) |
+| `repo/content_search.rs` | `ContentSearchQuery`, `ContentSearchMode` (`-S` / `-G`), `ContentSearchProgress` | Walks tree diffs against the first parent in `PathWalk` order and searches for string and regex matches. Supports cancellation checks and progress reporting |
+| `repo/status.rs` | `Repo::status`, `Repo::status_incremental` | Splits `TreeIndex` (`staged`) and `IndexWorktree` (`unstaged`) with `gix`'s `status()`. Conflicted entries are removed from the `staged` side and unified into `unstaged`'s `Conflicted` so they are not shown twice. When the number of changed paths is <= `MAX_INCREMENTAL_PATHS` (1000) and the set does not include `.gitignore` / `.gitattributes` / `.gitmodules` or the repository root, only the changed paths are recomputed and merged into the previous result |
+| `repo/conflicts.rs`<br>`repo/in_progress.rs` | `RepoState`, `ConflictEntry`, `InProgressDetails`, `RebaseOnto` | Reads state such as `MERGE_HEAD`, `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`, and `AM`, the commit in progress, and the rebase target, and resolves `ConflictStyle` from the merge configuration |
+| `repo/compare.rs`<br>`repo/range.rs` | `Comparison`, `CompareMode` (`TwoDot` / `ThreeDot`), `SelectionRange`, `plan_selection_range` | Compares the trees of any two commits (`ThreeDot` starts from `merge_base`), computes the number of commits ahead and behind, and plans the comparison for a multi-commit selection (adjacent, non-contiguous, and how the start point is interpreted) |
+| `repo/config.rs` | `GitConfig`, `ConfigEntry`, `ConfigLayer`, `ConfigOrigin`, `WELL_KNOWN_KEYS`, `validate_key_name` | Reads the effective configuration, including local, global, system, and `includeIf`, together with the defining file path, line number, and conditional include information (it never writes anything) |
+| `repo/stat.rs` | `CommitStat`, `CommitDiffCache` | Tallies added and removed lines between a commit and its first parent (or the empty tree). Binary files and LFS pointers are excluded from line counting |
+| `repo/tree.rs` | Tree entry listing and blob reading | Directory listing and size retrieval at a commit (including LFS pointer detection) |
+| `repo/message.rs` | Commit and merge message reading | Reads the full commit message and `MERGE_MSG` and similar |
+| `repo/reflog.rs` | `ReflogEntry` | Reads the reflog of `HEAD` and of each local branch in newest-first order with an upper bound |
+| `repo/remotes.rs`<br>`repo/upstream.rs` | `RemoteInfo`, `UpstreamInfo`, `UpstreamTarget` | Computes the remote configuration list and each local branch's tracking branch and ahead/behind counts |
+| `repo/submodules.rs`<br>`repo/worktrees.rs` | `SubmoduleInfo`, `SubmoduleStatus`, `WorktreeInfo` | Retrieves submodule state and the linked worktree list |
+| `repo/lfs.rs` | LFS resolution inside the repository | Resolves an `LfsPointer` from `common_dir` and a blob |
+| `repo/signature.rs` | `CommitSignature`, `SignatureFormat`, `SignatureValidity`, `classify_signature_armor` | Uses `gix` to quickly determine the `gpgsig` / `gpgsig-sha256` commit header and the armored block kind (GPG / SSH / X.509). Verification itself is done by `git_cli/signature.rs` |
 
 ---
 
-## 3. `git` CLI 実行層（`git_cli/`）
+## 3. `git` CLI execution layer (`git_cli/`)
 
-`crates/lamina-core/src/git_cli/` は `Git` ハンドル（`git_cli/mod.rs`）を中心に、外部 `git` バイナリ（最低要件 `MIN_GIT_VERSION = (2, 30, 0)`: `--pathspec-from-file`, `restore --staged`, `switch` が必要）を呼び出す。
+`crates/lamina-core/src/git_cli/` centers on the `Git` handle (`git_cli/mod.rs`) and invokes the external `git` binary (minimum requirement `MIN_GIT_VERSION = (2, 30, 0)`: `--pathspec-from-file`, `restore --staged`, and `switch` are needed).
 
-### 共通実行基盤（`git_cli/mod.rs`）
-- **環境固定**: 常に `GIT_TERMINAL_PROMPT=0` と `LC_ALL=C` を注入し、読取補助コマンドには `GIT_OPTIONAL_LOCKS=0` を付与してバックグラウンド実行による `index` の mtime 更新（不要なファイル監視発火）を抑止する。
-- **Windows 対応**: `CREATE_NO_WINDOW` (`0x0800_0000`) でコンソール画面のちらつきを防止し、対象パス数が `MAX_INLINE_PATHSPECS` (64) 超または合計バイト長 `MAX_INLINE_PATHSPEC_BYTES` (8 KiB) 超の場合は `--pathspec-from-file=- --pathspec-file-nul` へ切り替えて 32 KiB コマンドライン上限を回避する。
-- **安全性**: `checked_ref` が先頭 `-` で始まる文字列を拒否し、参照名が CLI オプションとして解釈される引数インジェクションを防ぐ。`stdin` 供給時は出力パイプ詰まりによるデッドロックを避けるため別スレッドで書き込む。`run_output_cancellable` は外部キャンセル関数が `true` になった時点で子プロセスを `kill()` する。
+### Shared execution foundation (`git_cli/mod.rs`)
+- **Fixed environment**: Always injects `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`, and adds `GIT_OPTIONAL_LOCKS=0` to read-only helper commands to suppress `index` mtime updates from background runs (which would trigger unnecessary file watching).
+- **Windows support**: `CREATE_NO_WINDOW` (`0x0800_0000`) prevents console window flicker, and when the number of target paths exceeds `MAX_INLINE_PATHSPECS` (64) or the total byte length exceeds `MAX_INLINE_PATHSPEC_BYTES` (8 KiB) it switches to `--pathspec-from-file=- --pathspec-file-nul` to stay under the 32 KiB command-line limit.
+- **Safety**: `checked_ref` rejects strings that start with `-`, preventing argument injection where a ref name is interpreted as a CLI option. When feeding `stdin`, it writes from a separate thread to avoid a deadlock caused by a blocked output pipe. `run_output_cancellable` calls `kill()` on the child process once the external cancel function returns `true`.
 
-### サブモジュール一覧
-- **`git_cli/ops.rs`**: ステージ・アンステージ（`add`, `restore --staged`, `rm`）、破棄（`restore`, `clean` — 長いパスリストはチャンク分割）、`commit`（`-F -` で標準入力からメッセージ渡し）、`checkout` / `switch`、ブランチ作成・削除・リネーム・upstream 設定、タグ操作、stash 作成・適用・削除、`apply_commit` 等。
-- **`git_cli/history.rs`**: `cherry-pick`（`CherryPickOutcome` でコンフリクト停止や空コミットを終了コード・stderr から判別）、`revert`、`reset`（`--soft` / `--mixed` / `--hard`）、および `ContentHash` 検証付きのコンフリクト周辺操作。
-- **`git_cli/merge.rs`**: `merge`、続行・中止、コンフリクト解決（`resolve_with_content` は対象パスがワークツリー外へのシンボリックリンク・パストラバーサルでないか検証した上で `ContentHash` による競合チェックを行い、`git add` する）。
-- **`git_cli/rebase.rs`**: インタラクティブリベース計画（`RebaseStep`, `RebaseAction`: `Pick` / `Reword` / `Squash` / `Fixup` / `Drop` 等、`drop_commit`, `move_commit`, `reword_commit`, `squash_commit_into_parent`）。`GIT_SEQUENCE_EDITOR` に一時スクリプト/ファイルコピーを差し込み、`Reword` は `exec git commit --amend -F <file>` を計画へ埋め込む。`--empty=stop` を指定し、ダーティなワークツリーおよびマージコミットを含む操作は事前に拒否する。
-- **`git_cli/manage.rs`**: リモートの追加・削除・URL 変更、ワークツリーの追加・削除・移動、サブモジュールの init/update、`git commit-graph write`。
-- **`git_cli/clone.rs`**: `clone_repository`, `init_repository`。Windows で `canonicalize` が返す `\\?\` プレフィックスを除去し、進捗ストリームと askpass チャネルに対応する。
-- **`git_cli/config.rs`**: `ConfigPreview` / `ConfigChange` / `ConfigTarget` / `ConfigWrite` による設定のプレビューと適用。対象ファイルのタイムスタンプ・サイズを保持する `FileStamp` により、プレビューから適用までの間に外部編集が入った場合は適用を中止して競合上書きを防ぐ。`--unset` 時の正規表現特殊文字は POSIX ERE 形式でエスケープする。
-- **`git_cli/reflog.rs`**: Reflog ベースの安全な Undo 計画（`UndoPlan`, `UndoStep`, `SwitchTarget`）。`git reset --keep` や `git switch` を用い、すでにリモートへプッシュ済みのコミットを巻き戻す操作や、ダーティな作業ツリーと衝突するパスがある場合は安全のため拒否する。
-- **`git_cli/progress.rs`**: `fetch_with_progress`, `fetch_unshallow_with_progress`, `pull_with_progress`, `push_with_progress`。`--progress` 付きで stderr をストリーミング購読し、`progress_percent` で進捗率（`u8`）を抽出する。
-- **`git_cli/command_log.rs`**: `CommandLog`（リングバッファ上限 `MAX_LOG_ENTRIES = 500`）と `CommandRecord`。出力はメモリ膨張を防ぐため `MAX_CAPTURE_BYTES = 64 KiB`（UTF-8 文字境界安全切り詰め）に制限し、購読コールバックはデッドロック防止のため Mutex ロック解放後に呼び出す。
-- **`git_cli/blame.rs` / `signature.rs` / `lfs.rs`**: 読取系から呼び出される CLI 連携。
-  - `blame.rs`: `git blame --incremental` を起動し、`PROGRESS_BATCH_HUNKS = 500` 件または `PROGRESS_BATCH_INTERVAL = 100ms` ごとにチャンクを通知。`core.quotepath=false` および C 言語風エスケープパスのアンエスケープ、隣接ハンクの結合を行う。
-  - `signature.rs`: `git log --no-walk=unsorted --stdin -z` で未検証コミットのみ一括検証し、`%G? = N` が返った場合も `repo/signature.rs` 側で署名ヘッダが既知なら `SignatureValidity::CannotCheck` として鍵不足ヒント（`gpg.ssh.allowedSignersFile` 等）を返す。
-  - `lfs.rs`: `git lfs version` や `git lfs locks --json` 等を実行する。
+### Submodule list
+- **`git_cli/ops.rs`**: stage and unstage (`add`, `restore --staged`, `rm`), discard (`restore`, `clean` — long path lists are split into chunks), `commit` (message passed through stdin with `-F -`), `checkout` / `switch`, branch create/delete/rename/upstream configuration, tag operations, stash create/apply/drop, `apply_commit`, and so on.
+- **`git_cli/history.rs`**: `cherry-pick` (`CherryPickOutcome` distinguishes a conflict stop or an empty commit from the exit code and stderr), `revert`, `reset` (`--soft` / `--mixed` / `--hard`), and conflict-adjacent operations with `ContentHash` verification.
+- **`git_cli/merge.rs`**: `merge`, continue and abort, and conflict resolution (`resolve_with_content` verifies that the target path is not a symlink pointing outside the worktree and not a path traversal, then checks for concurrent edits with `ContentHash` before running `git add`).
+- **`git_cli/rebase.rs`**: interactive rebase planning (`RebaseStep`, `RebaseAction`: `Pick` / `Reword` / `Squash` / `Fixup` / `Drop` etc., `drop_commit`, `move_commit`, `reword_commit`, `squash_commit_into_parent`). It injects a temporary script or file copy into `GIT_SEQUENCE_EDITOR`, and `Reword` embeds `exec git commit --amend -F <file>` into the plan. It passes `--empty=stop` and rejects operations on a dirty worktree or involving merge commits up front.
+- **`git_cli/manage.rs`**: add and remove remotes, change remote URLs, add/remove/move worktrees, submodule init/update, `git commit-graph write`.
+- **`git_cli/clone.rs`**: `clone_repository`, `init_repository`. On Windows it strips the `\\?\` prefix that `canonicalize` returns, and supports progress streams and the askpass channel.
+- **`git_cli/config.rs`**: configuration preview and apply through `ConfigPreview` / `ConfigChange` / `ConfigTarget` / `ConfigWrite`. A `FileStamp` holding the target file's timestamp and size aborts the apply if the file was edited externally between preview and apply, preventing a clobbering overwrite. Regex special characters in `--unset` are escaped in POSIX ERE form.
+- **`git_cli/reflog.rs`**: reflog-based safe undo planning (`UndoPlan`, `UndoStep`, `SwitchTarget`). It uses `git reset --keep` and `git switch`, and refuses, for safety, operations that roll back commits already pushed to a remote or where paths would conflict with a dirty working tree.
+- **`git_cli/progress.rs`**: `fetch_with_progress`, `fetch_unshallow_with_progress`, `pull_with_progress`, `push_with_progress`. It subscribes to stderr as a stream with `--progress` and extracts the progress percentage (`u8`) with `progress_percent`.
+- **`git_cli/command_log.rs`**: `CommandLog` (ring buffer limit `MAX_LOG_ENTRIES = 500`) and `CommandRecord`. Output is capped at `MAX_CAPTURE_BYTES = 64 KiB` (truncated safely on UTF-8 character boundaries) to prevent memory growth, and subscriber callbacks are invoked after the Mutex lock is released to prevent deadlocks.
+- **`git_cli/blame.rs` / `signature.rs` / `lfs.rs`**: CLI integration called from the read side.
+  - `blame.rs`: starts `git blame --incremental` and reports chunks every `PROGRESS_BATCH_HUNKS = 500` hunks or `PROGRESS_BATCH_INTERVAL = 100ms`. It sets `core.quotepath=false`, unescapes C-style escaped paths, and merges adjacent hunks.
+  - `signature.rs`: verifies only unverified commits in one batch with `git log --no-walk=unsorted --stdin -z`; when `%G? = N` is returned, if `repo/signature.rs` already knows the signature header it returns `SignatureValidity::CannotCheck` with a hint about the missing key (`gpg.ssh.allowedSignersFile` etc.).
+  - `lfs.rs`: runs `git lfs version`, `git lfs locks --json`, and similar.
 
 ---
 
-## 4. セッション調停層（`session/`）
+## 4. Session arbitration layer (`session/`)
 
-`crates/lamina-core/src/session/` は UI からの操作・要求を受け取り、9 種類（ワーカー 10 スレッド構成）のバックグラウンドスレッドとファイル監視を統括して不変スナップショット `RepoSnapshot` と `SessionEvent` を発行する。
+`crates/lamina-core/src/session/` receives operations and requests from the UI, coordinates nine kinds of background threads (a ten-thread worker layout) and the file watcher, and publishes immutable `RepoSnapshot`s and `SessionEvent`s.
 
 ```mermaid
 flowchart TD
-    UI["lamina-app (UI スレッド)"]
-    Sess["Session (API 入口 / Shared)"]
+    UI["lamina-app (UI thread)"]
+    Sess["Session (API entry point / Shared)"]
     Watch["lamina-repo-watcher (RepoWatcher)"]
     Hist["lamina-session-history (history.rs)"]
     Stat["lamina-session-status (refresh.rs)"]
@@ -109,56 +109,56 @@ flowchart TD
     Watch -- "Changes" --> Sess
     Sess -- "LoadCommand(generation)" --> Hist
     Sess -- "RefreshStatus" --> Stat
-    Ops -- "完了後の同期 refresh + ack待機" --> Stat
-    Ops -- "必要時 reload" --> Hist
+    Ops -- "synchronous refresh after completion + wait for ack" --> Stat
+    Ops -- "reload when needed" --> Hist
 
     Hist & Stat & Ops & Diff & Qry & Blame & CSearch & Sig -- "SessionEvent (on_event)" --> UI
 ```
 
 - **`session/mod.rs` & `publish.rs`**:
-  - `Shared` は `RwLock<Arc<RepoSnapshot>>` と `publish_lock: Mutex<()>` を持ち、履歴チャンク更新・ステータス更新・`busy` 切替時に古い `generation` の書込が新しい世代を上書きしないよう直列化する。イベント送出は常にロック外で行う。
-  - `CommitList` は `COMMIT_CHUNK = 4096` 件ごとの `Arc<CommitChunk>` スライスで構成され、部分チャンクへの追記時のみ末尾チャンクをコピーする。
+  - `Shared` holds `RwLock<Arc<RepoSnapshot>>` and `publish_lock: Mutex<()>`, and serializes history chunk updates, status updates, and `busy` switches so that a write from an old `generation` cannot overwrite a newer one. Events are always emitted outside the lock.
+  - `CommitList` consists of `Arc<CommitChunk>` slices of `COMMIT_CHUNK = 4096` commits, and copies the tail chunk only when appending to a partial chunk.
 - **`session/history.rs`**:
-  - 初回だけ `FIRST_COMMIT_CHUNK = 200` 件で早期公開し、その後は `COMMIT_CHUNK = 4096` ごとに公開する。
-  - コミット ID から行番号を引く `commit_index`（`HashMap<Oid, usize>`）は毎回再構築すると高コストなため、0 件目・`16_384 * 4^k` 件到達時・ウォーク完了時の指数間隔でのみ更新する。
-  - ウォーク準備時間を計測し、`CommitGraphAdvice` が得られれば `SessionEvent::CommitGraphSuggested` を送出する。
+  - Only the first load publishes early with `FIRST_COMMIT_CHUNK = 200` commits; after that it publishes every `COMMIT_CHUNK = 4096`.
+  - `commit_index` (`HashMap<Oid, usize>`), which maps a commit ID to a row number, is expensive to rebuild every time, so it is updated only at exponential intervals: at 0 entries, when reaching `16_384 * 4^k` entries, and when the walk finishes.
+  - It measures the walk preparation time and emits `SessionEvent::CommitGraphSuggested` when a `CommitGraphAdvice` is available.
 - **`session/refresh.rs`**:
-  - キュー内の連続した `RefreshStatus` を 1 回分に結合（`merge_paths`）してから実行する。ベースラインあり・`SAFETY_FULL_SCAN_INTERVAL` (30秒) 以内・パス数上限内なら `Repo::status_incremental`、そうでなければフルスキャンを実行する。`config` フラグがある場合は `remotes` と `upstreams` も再読込する。
+  - Consecutive `RefreshStatus` requests in the queue are coalesced into one (`merge_paths`) before running. If a baseline exists, we are within `SAFETY_FULL_SCAN_INTERVAL` (30 seconds), and the path count is under the limit, it runs `Repo::status_incremental`; otherwise it runs a full scan. If the `config` flag is set, it also reloads `remotes` and `upstreams`.
 - **`session/operations.rs`**:
-  - `Operation` を 1 つずつ直列実行する。実行中は `operation_active` フラグと `snapshot.busy` を立て、その間に届いた監視イベントは `PendingRefresh` に集約して完了後に掃き出す。完了後は `status`（必要に応じ `history`）の完了 `ack` を最大 `REFRESH_TIMEOUT` (60秒) 待ってから `busy` を解除し `OperationFinished` を発行する。進捗通知は `PROGRESS_INTERVAL` (50ms) で間引きつつ最終行を確実に配送する。
+  - Runs `Operation`s one at a time in series. While an operation runs it sets the `operation_active` flag and `snapshot.busy`, collects watcher events that arrive meanwhile in `PendingRefresh`, and flushes them after completion. After completion it waits up to `REFRESH_TIMEOUT` (60 seconds) for the completion `ack` of `status` (and `history` if needed), then clears `busy` and publishes `OperationFinished`. Progress notifications are throttled to `PROGRESS_INTERVAL` (50ms) while the last line is always delivered.
 - **`session/diffs.rs`**:
-  - 共有キューを 2 スレッド（`DIFF_WORKERS = 2`）で処理。画像ファイルのメタデータ差分（`image.rs`）、LFS ポインタ解決（テキスト差分用はサイズ上限あり）、`decode_for_display`、SVG プレビュー、テキスト差分（`diff/`）を計算する。まず構文ハイライトなしの `DiffReady` を即座に返し、続いて `highlight/` による `LineHighlights` 付き結果を再送することで体感応答性を高めている。
+  - Processes a shared queue with 2 threads (`DIFF_WORKERS = 2`). It computes image metadata diffs (`image.rs`), LFS pointer resolution (with a size limit for text diffs), `decode_for_display`, SVG previews, and text diffs (`diff/`). It first returns a `DiffReady` without syntax highlighting immediately, then re-sends the result with `LineHighlights` from `highlight/` to improve perceived responsiveness.
 - **`session/queries.rs`, `blame.rs`, `content_search.rs`, `signatures.rs`**:
-  - 検索、パス履歴（スナップショット索引とストリーミング双方）、コミット統計、2コミット比較、サブモジュール/ワークツリー、進行中詳細、reflog、blame、コンテンツ検索、署名検証をそれぞれ担当する。`QueryState` で発行済み `QueryTicket` のキャンセル集合を管理し、`signatures.rs` は単一ワーカー + エポック番号管理の `SignatureCache` によってリロード後の古いキャッシュ汚染を防ぐ。
+  - They handle search, path history (both the snapshot index and streaming), commit statistics, two-commit comparison, submodules and worktrees, in-progress details, reflog, blame, content search, and signature verification respectively. `QueryState` manages the set of cancelled issued `QueryTicket`s, and `signatures.rs` uses a single worker plus an epoch-numbered `SignatureCache` to prevent stale cache contamination after a reload.
 
 ---
 
-## 5. コミットグラフレイアウト（`graph/mod.rs`）
+## 5. Commit graph layout (`graph/mod.rs`)
 
-`crates/lamina-core/src/graph/mod.rs` はトポロジカル順（最新コミット先頭）に並んだコミット列を 1 行ずつ逐次処理（`GraphLayout::push`）し、描画用の幾何情報 `GraphRows` を構築する。
+`crates/lamina-core/src/graph/mod.rs` processes a commit sequence ordered topologically (newest commit first) one row at a time (`GraphLayout::push`) and builds the geometry `GraphRows` for rendering.
 
-### 幾何モデルとストレージ最適化
-- 各行（`GraphRow<'a>`）はノード位置 `(node_lane, node_color)`、必要な横幅 `width`、`passes: &[PassThrough]`、`edges: &[Segment]` からなる。
-- 1 行を上下半分（`Half::Top` / `Half::Bottom`）に分けて表現する。素通りするだけの縦線を行ごとに `Top` + `Bottom` の 2 つの `Segment`（計 16 bytes）で表す代わりに、4 bytes の `PassThrough { lane, color }` として格納する。
-- 全行を 1 つの `GraphRows` のフラット配列（`rows: Vec<RowMeta>`, `passes: Vec<PassThrough>`, `edges: Vec<Segment>`）へ詰め、さらに 2-way セットアソシアティブキャッシュ `pass_cache`（`4096` セット × 2 ウェイ = 128 KiB）によって直前行と同一の `passes` スライスを再利用・重複排除する。これは長大な履歴で数十本のレーンが並走する際のヒープ消費量を大幅に削減するためである（`shrink_to_fit()` 時にキャッシュは解放される）。
+### Geometry model and storage optimization
+- Each row (`GraphRow<'a>`) consists of the node position `(node_lane, node_color)`, the required width `width`, `passes: &[PassThrough]`, and `edges: &[Segment]`.
+- A row is split into an upper and lower half (`Half::Top` / `Half::Bottom`). Instead of representing a vertical line that merely passes through as two `Segment`s per row (`Top` + `Bottom`, 16 bytes total), it is stored as a 4-byte `PassThrough { lane, color }`.
+- All rows are packed into one flat `GraphRows` array (`rows: Vec<RowMeta>`, `passes: Vec<PassThrough>`, `edges: Vec<Segment>`), and a 2-way set-associative cache `pass_cache` (`4096` sets × 2 ways = 128 KiB) reuses and deduplicates `passes` slices identical to the previous row. This greatly reduces heap use when dozens of lanes run in parallel in a long history (the cache is released on `shrink_to_fit()`).
 
-### レーン割り当てアルゴリズム（`GraphLayout::push`）
+### Lane assignment algorithm (`GraphLayout::push`)
 
 ```mermaid
 flowchart TD
-    S1["1. self.lanes から現在の commit id を待つレーンを左から収集 (arriving)"]
-    S2{"arriving にレーンがあるか?"}
-    S3a["あり: 最左レーン first を node_lane / node_color に採用"]
-    S3b["他の arriving レーンは Top セグメントで first へ合流させ解放"]
-    S3c["なし (ブランチ先端等): 最左の空きレーンを確保し新色割当"]
-    S4["2. 残存アクティブレーンを PassThrough として記録"]
-    S5["3. parents を順に処理 (重複・自己親はスキップ)"]
-    S6{"最初の親 (first-parent) か?"}
-    S7a["はい: node_lane と node_color をそのまま継承"]
-    S7b{"他子が同じ親を待ち受け中か?"}
-    S7c["はい: その既存レーンへ合流 (Bottom セグメント)"]
-    S7d["いいえ: 最左の空きレーンと新色を割当"]
-    S8["4. セグメントをソートし max_lane + 1 を width として GraphRows へ出力"]
+    S1["1. Collect the lanes waiting for the current commit id from self.lanes, left to right (arriving)"]
+    S2{"Any lane in arriving?"}
+    S3a["Yes: take the leftmost lane first as node_lane / node_color"]
+    S3b["Merge the other arriving lanes into first with Top segments and release them"]
+    S3c["No (branch tip, etc.): reserve the leftmost free lane and assign a new color"]
+    S4["2. Record the remaining active lanes as PassThrough"]
+    S5["3. Process parents in order (skip duplicates and self-parents)"]
+    S6{"First parent (first-parent)?"}
+    S7a["Yes: inherit node_lane and node_color as is"]
+    S7b{"Is another child already waiting for the same parent?"}
+    S7c["Yes: merge into that existing lane (Bottom segment)"]
+    S7d["No: assign the leftmost free lane and a new color"]
+    S8["4. Sort segments and emit to GraphRows with max_lane + 1 as width"]
 
     S1 --> S2
     S2 -- "Yes" --> S3a --> S3b --> S4
@@ -168,88 +168,88 @@ flowchart TD
     S6 -- "No" --> S7b
     S7b -- "Yes" --> S7c --> S5
     S7b -- "No" --> S7d --> S5
-    S5 -- "完了" --> S8
+    S5 -- "done" --> S8
 ```
 
-- **第一親（first-parent）の連続性**: マージや通常コミットの第一親には必ず `node_lane` と `node_color` を引き継ぐため、メインラインが縦一直線かつ同色で保たれる。
-- **空きレーンの即時再利用**: ステップ 2 で `PassThrough` を収集した直後（まだステップ 3 の親レーン割り当て前）に合流で解放されたレーンが空いているため、同じコミットの第二親以降の親がその空きレーンを即座に再利用でき、グラフの横幅膨張を抑えられる。
-- **パレット回転**: `PALETTE = 8` 色を `color_cursor` でローテーションし、隣接線が区別しやすいようにしている。
-- **スクラッチバッファ再利用**: `GraphLayout` 内部に `scratch_edges`, `scratch_passes`, `scratch_arriving`, `scratch_parents` を保持し、行ごとの Vec アロケーションをゼロに抑えている。
-- **制約**: 行単位のストリーミング確定方式であるため、後から合流するブランチのために遠い将来の状態を見てレーンを事前予約するような大域最適化は行わない。`render_ascii` と `expanded_segments` はテストおよびスナップショット検証用に提供される。
+- **First-parent continuity**: The first parent of a merge or a normal commit always inherits `node_lane` and `node_color`, so the mainline stays a single vertical, single-color line.
+- **Immediate reuse of freed lanes**: Right after `PassThrough` is collected in step 2 (still before parent lane assignment in step 3), lanes released by merges are free, so the second and later parents of the same commit can immediately reuse those free lanes, which keeps the graph from widening.
+- **Palette rotation**: `PALETTE = 8` colors are rotated with `color_cursor` so adjacent lines stay distinguishable.
+- **Scratch buffer reuse**: `GraphLayout` keeps `scratch_edges`, `scratch_passes`, `scratch_arriving`, and `scratch_parents` internally, keeping per-row Vec allocations at zero.
+- **Constraints**: Because rows are committed in a streaming fashion, there is no global optimization such as reserving lanes ahead by looking at the distant future for a branch that merges later. `render_ascii` and `expanded_segments` are provided for tests and snapshot verification.
 
 ---
 
-## 6. 差分・部分パッチ生成（`diff/`, `patch/`）
+## 6. Diff and partial patch generation (`diff/`, `patch/`)
 
-### `diff/`（`mod.rs`, `lines.rs`, `expand.rs`, `emphasis.rs`）
-- **生バイト単位の比較（`diff/mod.rs`, `diff/lines.rs`）**:
-  `diff_bytes` はテキストを先に UTF-8 デコードせず、生バイト列のまま `imara-diff`（`Algorithm::Histogram` + `postprocess_lines`）へ渡す。トークン内部に `\r\n` / `\n` を含めることで改行コード差分を正確に検出しつつ、表示用 `content`（`decode_for_display` で変換）からは末尾の改行記号を取り除く。これにより Shift_JIS 等を含むファイルの差分も破損せず扱える。
-- **ギャップ展開（`diff/expand.rs`）**:
-  ハンク間の省略箇所を `Gap` / `GapView` として表現し、`REVEAL_STEP = 20` 行単位またはファイル全体の段階的展開を行う。極大ファイルでのメモリ消費を防ぐため、`MAX_EXPAND_BYTES = 1 MiB` を超えるファイルでは展開を無効化する。
-- **単語単位強調（`diff/emphasis.rs`）**:
-  ハンク内の連続した `Removed` / `Added` ペアに対して二次的に単語・トークンレベルの `Histogram` 差分を取り、行内ハイライト範囲を算出する。長大行や全く別内容の書き換えで誤強調・CPU 負荷が出ないよう、`MAX_LINE_BYTES = 1000`、`MAX_CHANGED_SHARE = 0.6`、サイズ不等時の `MIN_PAIRED_SIMILARITY = 0.5` を閾値として採用し、条件外では強調を省略する。
+### `diff/` (`mod.rs`, `lines.rs`, `expand.rs`, `emphasis.rs`)
+- **Raw byte comparison (`diff/mod.rs`, `diff/lines.rs`)**:
+  `diff_bytes` does not decode text to UTF-8 first; it passes the raw byte sequence to `imara-diff` (`Algorithm::Histogram` + `postprocess_lines`). By including `\r\n` / `\n` inside tokens it detects line-ending differences accurately, while the display `content` (converted by `decode_for_display`) has the trailing newline removed. This lets diffs of files containing Shift_JIS and similar encodings be handled without corruption.
+- **Gap expansion (`diff/expand.rs`)**:
+  Elided regions between hunks are represented as `Gap` / `GapView`, and expanded in steps of `REVEAL_STEP = 20` lines or by expanding the whole file. To prevent memory blowup on huge files, expansion is disabled for files larger than `MAX_EXPAND_BYTES = 1 MiB`.
+- **Word-level emphasis (`diff/emphasis.rs`)**:
+  For consecutive `Removed` / `Added` pairs within a hunk it takes a secondary word/token-level `Histogram` diff and computes in-line highlight ranges. To avoid false emphasis and CPU cost on very long lines or complete rewrites, it uses `MAX_LINE_BYTES = 1000`, `MAX_CHANGED_SHARE = 0.6`, and `MIN_PAIRED_SIMILARITY = 0.5` for unequal sizes as thresholds, and skips emphasis outside those conditions.
 
-### `patch/`（`mod.rs`）
-- **バイト保存型の部分ステージ・アンステージ・破棄**:
-  `RawFileDiff` / `BytePatchFile` / `LineSelection` / `PatchMode` を用い、選択されたハンクまたは行のみを含む Unified Diff パッチ（`build_patch_bytes`）を組み立てて `git apply --cached`（または逆適用・作業ツリー破棄）へ渡す。
-- 元のバイト列をそのまま切り出すため、Shift_JIS や EUC-JP などの非 UTF-8 ファイルの部分ステージを行ってもエンコーディングが UTF-8 に書き換わらない。
-- 一部行のみを選択した場合、`PatchMode`（ステージ／アンステージ／破棄）に応じて「選択されなかった削除行をコンテキスト行へ変換」「選択されなかった追加行を除外」し、さらに各ハンクの開始行番号（post-image 座標）を前方の適用結果に合わせて補正する。
-
----
-
-## 7. 3-way マージ解析（`merge.rs`）
-
-- **責務**: コンフリクトファイルの 3 者（`base`, `ours`, `theirs`）を解析し、ハンク単位の解決状態とプレビュー・出力バイト列を生成する（`MergeAnalysis::analyze`）。
-- **設計上の判断**: `gix` はコンフリクト箇所の base/ours/theirs 行範囲を直接返さないため、`imara-diff` を用いて独自の 3-way diff3 解析を実装している。
-- **機能と制約**:
-  - `ConflictStyle`（`Merge`, `Diff3`, `ZealousDiff3`）に対応し、Git の `merge.conflictStyle` 設定と整合するマーカー展開を行う。
-  - 元ファイルの `LineEnding`、ファイル末尾改行の有無（`trailing_newline`）、および `TextEncoding` を保持したまま書き戻す（UTF-16 の NUL バイト列を誤ってバイナリと判定しないよう専用判定を持つ）。
-  - 外部エディタ等による同時編集でユーザーの変更を上書きしないよう、FNV-1a ベースの `ContentHash` を保持して書込前検証を行う。
+### `patch/` (`mod.rs`)
+- **Byte-preserving partial stage, unstage, and discard**:
+  Using `RawFileDiff` / `BytePatchFile` / `LineSelection` / `PatchMode`, it assembles a unified diff patch containing only the selected hunks or lines (`build_patch_bytes`) and passes it to `git apply --cached` (or reverse apply / worktree discard).
+- Because it cuts out the original byte sequence as is, partially staging a non-UTF-8 file such as Shift_JIS or EUC-JP does not rewrite the encoding to UTF-8.
+- When only some lines are selected, depending on `PatchMode` (stage / unstage / discard) it "converts unselected removed lines into context lines" and "excludes unselected added lines", and further corrects each hunk's start line number (post-image coordinate) to match the preceding apply result.
 
 ---
 
-## 8. 構文ハイライト（`highlight/mod.rs`）
+## 7. 3-way merge analysis (`merge.rs`)
 
-- **責務**: 差分ビューやファイルビュー向けの行単位構文ハイライト `LineHighlights` を生成する。
-- **実装**:
-  - `tree-sitter`（`0.27.2`）と 15 言語（Rust, JavaScript, TypeScript, TSX, Python, Go, JSON, TOML, YAML, CSS, HTML, Bash, C, C++, Markdown）の文法を同梱する。バイナリサイズとビルド時間・実行時負荷を抑えるため、injection や locals クエリは省略している。
-  - キャプチャ名（例: `keyword.control.flow`）は `CAPTURE_KINDS` テーブルに対して最長ドット境界プレフィックス一致で `HighlightKind` へマッピングする。
-  - 複数行にまたがるトークン（ブロックコメントや複数行文字列リテラル）は改行位置で各行のスパンへ分割する。
-  - `Highlighter` 内部で言語ごとの `HighlightConfiguration` をキャッシュし（`Send` 対応）、`MAX_SOURCE_BYTES = 2 MiB` を超えるファイルや解析エラー時はパニックせずハイライトを省略して平文フォールバックする（UI 側の diff 計算等ではさらに 1 MiB 制限等を併用）。
-
----
-
-## 9. エンコーディングと表示幅（`encoding.rs`, `text.rs`）
-
-- **`encoding.rs`**: `TextEncoding`（`encoding_rs::Encoding` の `Copy` ラッパー）と `decode_for_display` を提供。判定順は **BOM → 厳密な UTF-8 → `.gitattributes` の `working-tree-encoding`（非 UTF-8 時のみ遅延評価）→ `chardetng`（`Iso2022JpDetection::Allow`, `Utf8Detection::Deny`）**。デコード時に不正バイト列は `U+FFFD` へ置換する。マージエディタからの書戻し向けに `TextEncoding::encode` を備え、`encoding_rs` がエンコード非対応の UTF-16LE/BE については BOM 付きで自前エンコードする。
-- **`text.rs`**: `unicode-width` を用いた `display_width` と `truncate_width` を提供。日本語の全角文字、結合文字、絵文字を含む文字列を列幅基準で正確に切り詰める。
+- **Responsibility**: Parses the three sides of a conflicted file (`base`, `ours`, `theirs`) and produces per-hunk resolution state plus preview and output bytes (`MergeAnalysis::analyze`).
+- **Design decision**: Because `gix` does not directly return the base/ours/theirs line ranges of a conflict, it implements its own 3-way diff3 analysis with `imara-diff`.
+- **Features and constraints**:
+  - Supports `ConflictStyle` (`Merge`, `Diff3`, `ZealousDiff3`) and expands markers consistently with Git's `merge.conflictStyle` setting.
+  - Writes back while preserving the original file's `LineEnding`, whether the file ends with a newline (`trailing_newline`), and the `TextEncoding` (it has a dedicated check so that UTF-16 NUL byte sequences are not misdetected as binary).
+  - To avoid overwriting the user's changes from concurrent edits by an external editor, it keeps an FNV-1a-based `ContentHash` and verifies it before writing.
 
 ---
 
-## 10. 認証ブリッジ（`askpass.rs`）
+## 8. Syntax highlighting (`highlight/mod.rs`)
 
-- **責務**: GUI から実行するリモート操作（`clone`, `fetch`, `pull`, `push` 等）で `git` が認証プロンプトを求めた際、対話端末なしに UI へ問い合わせて応答を返す。
-- **構造とセキュリティ**:
-  - `AskpassHost::start`: コマンド実行期間中のみ一時的な IPC サーバーを起動。Unix 系 OS では `0o700` 一時ディレクトリ内の Unix ドメインソケット、Windows では `127.0.0.1:0` の TCP リスナを開く。
-  - ヘルパープロセス（`lamina --askpass <prompt>` → `helper_main`）は `ENDPOINT_ENV` とワンタイムトークン `TOKEN_ENV` を受け取り、`lamina-askpass/1` プロトコルでプロンプトを転送する。
-  - `is_secret` はプロンプト文字列（`"password"`, `"passphrase"`, `"passwd"`, `"pin "`, `"secret"`, `"token"`）からマスク表示の要否を判定する。
-  - 通信プロトコル保護のため長さ上限（`MAX_PROMPT_BYTES = 4096`, `MAX_ANSWER_BYTES = 8192`, `MAX_HEADER_BYTES = 512`）と I/O タイムアウト（`IO_TIMEOUT = 10s`, `HELPER_RESPONSE_TIMEOUT = 150s`）を設け、回答を包む `Answer` 型は `Drop` 時にバッファをゼロクリアし、ディスクや `CommandLog` には一切記録しない。
-
----
-
-## 11. Forge 連携（`forge/mod.rs`, `forge/gh.rs`）
-
-- **責務**: ブランチに紐づく Pull Request の一覧・ステータスチェック・レビュー状況の取得とチェックアウトを提供する（`ForgeCli` トレイトと `Gh` 実装）。
-- **設計上の工夫・制約**:
-  - `gh pr list --state all --limit 100 --json ...` の 1 回の呼び出しで全ブランチ分をまとめて取得し、JSON パースは純粋関数として分離してネットワーク不要でテスト可能にしている。
-  - `GH_PROMPT_DISABLED=1` と `TIMEOUT = 15s`（タイムアウト時は強制終了）、および stdout/stderr の並列ドレインスレッドにより、未認証やハングした `gh` プロセスがワーカースレッドを固めない設計になっている。
-  - チェックアウト時はブランチ名ではなく PR 番号（`gh pr checkout <number>`）のみを渡し、ブランチ名によるオプション解釈リスクを排除している。`LIST_LIMIT = 100` を超える PR は一覧されない制約がある。
+- **Responsibility**: Produces the per-line syntax highlighting `LineHighlights` for the diff view and the file view.
+- **Implementation**:
+  - Bundles `tree-sitter` (`0.27.2`) and grammars for 15 languages (Rust, JavaScript, TypeScript, TSX, Python, Go, JSON, TOML, YAML, CSS, HTML, Bash, C, C++, Markdown). Injection and locals queries are omitted to keep binary size, build time, and runtime cost down.
+  - Capture names (for example `keyword.control.flow`) are mapped to `HighlightKind` by longest dot-boundary prefix match against the `CAPTURE_KINDS` table.
+  - Tokens spanning multiple lines (block comments, multi-line string literals) are split into per-line spans at the line breaks.
+  - `Highlighter` caches the per-language `HighlightConfiguration` internally (it is `Send`); for files larger than `MAX_SOURCE_BYTES = 2 MiB` or on parse errors it skips highlighting and falls back to plain text instead of panicking (the UI side also uses an additional 1 MiB limit for diff computation and similar).
 
 ---
 
-## 12. ユーティリティ・補助モジュール（`lfs.rs`, `tools.rs`, `image.rs`, `watch.rs`）
+## 9. Encoding and display width (`encoding.rs`, `text.rs`)
 
-- **`lfs.rs`**: Git LFS ポインタファイル（`MAX_POINTER_BYTES = 1024` 以下の仕様形式）をパースする `LfsPointer::parse`、ローカルオブジェクトパス解決（`<common_dir>/lfs/objects/aa/bb/<hex>`）、差分両側の解決を行う `resolve_diff`、`git lfs locks --json` 出力のパーサ `parse_locks_json` を提供。
-- **`tools.rs`**: 外部ツール（`ghq`, `gh`）の検出、クローン先パスの解決（`ghq_destination`）、リモート URL からのブラウザリンク生成（`GitHubRemote::parse`）。ホスト誤認を防ぐため、許可ホストは `github.com` と `gh auth status` から取得した既知ホスト集合に明示的に限定している。
-- **`image.rs`**: PNG / GIF / JPEG / BMP / ICO / WebP / SVG のヘッダバイト列のみからピクセル寸法とフォーマット情報（`ImageFormat`）を抽出する（ピクセルデコードを行わない軽量実装、上限 `MAX_IMAGE_BYTES = 20 MiB`）。SVG は `ImageKind::Svg` としてテキスト差分とプレビュー表示の両方を可能にする。
-- **`watch.rs`**: `RepoWatcher` と `Changes`。`notify::recommended_watcher` からの生イベントを専用ワーカースレッド `lamina-repo-watcher` へ流し、`LEADING_SETTLE` (30ms) / `debounce` (150ms) / `MAX_LATENCY` (1s) の 3 パラメータでバースト集約を行う。バッチごとに `gix::Repository::excludes` スタックを生成して `.gitignore` 対象ファイルのイベントを除外し、`MAX_PATHS = 1000` 超過やオーバーフロー・ignore/attributes 変更時は `rescan = true` を立てて安全にフルスキャンへ倒す。また Drop 時は macOS FSEvents の停止待ちハングを避けるため、ワーカー join 後にプラットフォームバックエンドを別スレッドで破棄する。
+- **`encoding.rs`**: Provides `TextEncoding` (a `Copy` wrapper around `encoding_rs::Encoding`) and `decode_for_display`. The detection order is **BOM → strict UTF-8 → `working-tree-encoding` from `.gitattributes` (evaluated lazily only for non-UTF-8) → `chardetng` (`Iso2022JpDetection::Allow`, `Utf8Detection::Deny`)**. Invalid byte sequences during decoding are replaced with `U+FFFD`. `TextEncoding::encode` exists for writing back from the merge editor, and for UTF-16LE/BE, which `encoding_rs` cannot encode, it encodes them itself with a BOM.
+- **`text.rs`**: Provides `display_width` and `truncate_width` using `unicode-width`. It truncates strings containing Japanese full-width characters, combining characters, and emoji accurately on a column-width basis.
+
+---
+
+## 10. Authentication bridge (`askpass.rs`)
+
+- **Responsibility**: When `git` asks for a credential prompt during a remote operation launched from the GUI (`clone`, `fetch`, `pull`, `push`, etc.), ask the UI and return the answer without an interactive terminal.
+- **Structure and security**:
+  - `AskpassHost::start`: starts a temporary IPC server only for the duration of the command. On Unix-like systems it opens a Unix domain socket in a `0o700` temporary directory; on Windows it opens a TCP listener on `127.0.0.1:0`.
+  - The helper process (`lamina --askpass <prompt>` → `helper_main`) receives `ENDPOINT_ENV` and the one-time token `TOKEN_ENV`, and forwards the prompt over the `lamina-askpass/1` protocol.
+  - `is_secret` decides whether the display should be masked from the prompt string (`"password"`, `"passphrase"`, `"passwd"`, `"pin "`, `"secret"`, `"token"`).
+  - To protect the wire protocol it sets length limits (`MAX_PROMPT_BYTES = 4096`, `MAX_ANSWER_BYTES = 8192`, `MAX_HEADER_BYTES = 512`) and I/O timeouts (`IO_TIMEOUT = 10s`, `HELPER_RESPONSE_TIMEOUT = 150s`); the `Answer` type that wraps the response zeroes its buffer on `Drop` and never records anything to disk or to `CommandLog`.
+
+---
+
+## 11. Forge integration (`forge/mod.rs`, `forge/gh.rs`)
+
+- **Responsibility**: Provides listing, status checks, review state, and checkout of pull requests tied to branches (the `ForgeCli` trait and the `Gh` implementation).
+- **Design choices and constraints**:
+  - A single `gh pr list --state all --limit 100 --json ...` call fetches all branches at once, and JSON parsing is separated into a pure function so it can be tested without the network.
+  - With `GH_PROMPT_DISABLED=1`, `TIMEOUT = 15s` (killed on timeout), and parallel drain threads for stdout/stderr, an unauthenticated or hung `gh` process does not tie up a worker thread.
+  - For checkout it passes only the PR number (`gh pr checkout <number>`), not the branch name, which removes the risk of a branch name being interpreted as an option. There is a constraint that PRs beyond `LIST_LIMIT = 100` are not listed.
+
+---
+
+## 12. Utility and helper modules (`lfs.rs`, `tools.rs`, `image.rs`, `watch.rs`)
+
+- **`lfs.rs`**: Provides `LfsPointer::parse`, which parses Git LFS pointer files (the spec format up to `MAX_POINTER_BYTES = 1024`); local object path resolution (`<common_dir>/lfs/objects/aa/bb/<hex>`); `resolve_diff`, which resolves both sides of a diff; and `parse_locks_json`, a parser for `git lfs locks --json` output.
+- **`tools.rs`**: Detects external tools (`ghq`, `gh`), resolves clone destination paths (`ghq_destination`), and builds browser links from remote URLs (`GitHubRemote::parse`). To prevent host misidentification, allowed hosts are explicitly limited to `github.com` and the set of known hosts obtained from `gh auth status`.
+- **`image.rs`**: Extracts pixel dimensions and format information (`ImageFormat`) from only the header bytes of PNG / GIF / JPEG / BMP / ICO / WebP / SVG (a lightweight implementation that does no pixel decoding, with a limit of `MAX_IMAGE_BYTES = 20 MiB`). SVG is treated as `ImageKind::Svg` and supports both text diff and preview display.
+- **`watch.rs`**: `RepoWatcher` and `Changes`. It streams raw events from `notify::recommended_watcher` to a dedicated worker thread `lamina-repo-watcher` and aggregates bursts with three parameters: `LEADING_SETTLE` (30ms), `debounce` (150ms), and `MAX_LATENCY` (1s). For each batch it builds a `gix::Repository::excludes` stack to filter out events for `.gitignore`d files; when `MAX_PATHS = 1000` is exceeded, an overflow occurs, or ignore/attributes files change, it sets `rescan = true` and safely falls back to a full scan. On `Drop` it joins the worker and then destroys the platform backend on a separate thread to avoid a hang waiting for macOS FSEvents to stop.
