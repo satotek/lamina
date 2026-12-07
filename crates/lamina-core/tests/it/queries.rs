@@ -164,8 +164,8 @@ struct Harness {
     // temp repository disappears.
     session: Session,
     events: Receiver<SessionEvent>,
-    /// Owns the temp directory; never read, only kept alive.
-    _fixture: Fixture,
+    /// Owns the temp directory, which must outlive the session.
+    fixture: Fixture,
 }
 
 impl Harness {
@@ -186,7 +186,7 @@ impl Harness {
         let harness = Self {
             session,
             events: rx,
-            _fixture: fixture,
+            fixture,
         };
         harness.wait_until(|snapshot| !snapshot.commits.is_empty());
         harness
@@ -210,6 +210,30 @@ impl Harness {
                 Err(RecvTimeoutError::Disconnected) => panic!("session event channel closed"),
             }
         }
+    }
+
+    /// How long dropping a second, idle session on the same repository takes.
+    /// Any drop stops a watcher and joins every worker, which on Windows costs
+    /// time of its own; this is that cost with no walk to abandon.
+    fn idle_drop_time(&self, commits: usize) -> Duration {
+        let (tx, rx) = mpsc::channel();
+        let session = Session::open(self.fixture.path(), move |event| {
+            let _ = tx.send(event);
+        })
+        .expect("open an idle session");
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let snapshot = session.snapshot();
+            if snapshot.commits.complete && snapshot.commits.len() == commits {
+                break;
+            }
+            let now = Instant::now();
+            assert!(now < deadline, "timed out loading the idle session");
+            let _ = rx.recv_timeout(deadline - now);
+        }
+        let start = Instant::now();
+        drop(session);
+        start.elapsed()
     }
 
     fn wait_for_complete(&self, commits: usize) -> std::sync::Arc<RepoSnapshot> {
@@ -1118,15 +1142,23 @@ fn cancelled_path_query_frees_the_worker_and_drop_does_not_wait() {
         "a cancelled path query must not answer"
     );
 
-    // Dropping the session must not wait for the walk either.
-    harness.session.path_history("third/such/path".to_string());
+    // Dropping the session must not wait for the walk either. Only the session
+    // is timed: removing the temp repository is the fixture's cost, and the
+    // watcher and worker joins every drop pays are measured on an idle session.
+    let idle_drop = harness.idle_drop_time(5_000);
+    let Harness {
+        session, fixture, ..
+    } = harness;
+    session.path_history("third/such/path".to_string());
     std::thread::sleep(full_walk / 4);
     let start = Instant::now();
-    drop(harness);
+    drop(session);
     let dropped = start.elapsed();
+    drop(fixture);
     assert!(
-        dropped < full_walk / 2,
-        "session drop waited {dropped:?} for a walk; a full walk is {full_walk:?}"
+        dropped < idle_drop + full_walk / 2,
+        "session drop waited {dropped:?} for a walk; an idle drop is {idle_drop:?} \
+         and a full walk is {full_walk:?}"
     );
 }
 
