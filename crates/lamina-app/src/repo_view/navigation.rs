@@ -17,6 +17,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::RepoView;
 use super::history_ops::head_target;
+use crate::ui::MenuIcon;
 use crate::worktree_panel::MainMode;
 
 /// How many jumps the back stack keeps. A navigation history older than this
@@ -409,7 +410,8 @@ impl RepoView {
                 )
             })
             .collect();
-        menu.submenu(
+        menu.submenu_with_icon(
+            Some(MenuIcon::Reveal.into()),
             t!("navigation.go_to").to_string(),
             window,
             cx,

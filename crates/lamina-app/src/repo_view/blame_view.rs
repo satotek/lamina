@@ -33,6 +33,7 @@ use crate::data;
 use crate::diff_view::{DiffColors, DiffStyle, styled_line};
 use crate::scrollbar::WithScrollbar as _;
 use crate::style::{self, Design};
+use crate::ui::MenuIcon;
 
 /// Key context of the blame pane. Escape is an action here because macOS sends
 /// it to the text input context first, where a raw key listener never sees it.
@@ -1028,7 +1029,7 @@ impl RepoView {
                                     if let Some(path) = editor_path.clone() {
                                         let editor_entity = menu_entity.clone();
                                         menu = menu.item(
-                                            PopupMenuItem::new(t!("history.open_in_editor").to_string()).on_click(
+                                            PopupMenuItem::new(t!("history.open_in_editor").to_string()).icon(MenuIcon::Editor).on_click(
                                                 move |_: &ClickEvent,
                                                       _window: &mut Window,
                                                       cx: &mut App| {
@@ -1045,7 +1046,7 @@ impl RepoView {
                                         );
                                     }
                                     menu.item(
-                                        PopupMenuItem::new(t!("blame.parent").to_string()).on_click(
+                                        PopupMenuItem::new(t!("blame.parent").to_string()).icon(MenuIcon::Blame).on_click(
                                             move |_: &ClickEvent,
                                                   _window: &mut Window,
                                                   cx: &mut App| {
@@ -1056,7 +1057,7 @@ impl RepoView {
                                             },
                                         ),
                                     )
-                                    .item(PopupMenuItem::new(t!("blame.copy_id").to_string()).on_click(
+                                    .item(PopupMenuItem::new(t!("blame.copy_id").to_string()).icon(MenuIcon::Copy).on_click(
                                         move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 copy.clone(),

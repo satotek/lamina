@@ -22,6 +22,7 @@ use crate::pull_requests::BranchPullRequests;
 use crate::repo_view::RepoView;
 use crate::repo_view::rebase_onto::rebase_menu_item;
 use crate::style::{self, Design};
+use crate::ui::MenuIcon;
 use crate::ui::RowTipExt as _;
 
 use super::refs::{local_name_for_remote, ref_full_name};
@@ -544,6 +545,7 @@ fn section_menu(
                     t!("branch.menu.add_remote").to_string(),
                     blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Create)
                 .disabled(blocked.is_some())
                 .on_click(add),
             )
@@ -567,6 +569,7 @@ fn section_menu(
                     t!("branch.menu.update_all").to_string(),
                     blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Fetch)
                 .disabled(blocked.is_some())
                 .on_click(update),
             )
@@ -595,6 +598,7 @@ fn section_menu(
                     t!("branch.menu.add_worktree").to_string(),
                     add_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Worktree)
                 .disabled(add_blocked.is_some())
                 .on_click(add),
             )
@@ -603,6 +607,7 @@ fn section_menu(
                     t!("branch.menu.prune").to_string(),
                     prune_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Prune)
                 .disabled(prune_blocked.is_some())
                 .on_click(prune),
             )
@@ -704,6 +709,7 @@ fn remote_group_header(
                     t!("branch.menu.fetch").to_string(),
                     fetch_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Fetch)
                 .disabled(fetch_blocked.is_some())
                 .on_click(fetch),
             )
@@ -713,6 +719,7 @@ fn remote_group_header(
                     t!("branch.menu.rename").to_string(),
                     manage_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Rename)
                 .disabled(manage_blocked.is_some())
                 .on_click(rename),
             )
@@ -721,6 +728,7 @@ fn remote_group_header(
                     t!("branch.menu.edit_url").to_string(),
                     manage_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Link)
                 .disabled(manage_blocked.is_some())
                 .on_click(edit_url),
             )
@@ -730,6 +738,7 @@ fn remote_group_header(
                     t!("branch.menu.remove").to_string(),
                     manage_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Delete)
                 .disabled(manage_blocked.is_some())
                 .on_click(remove),
             )
@@ -918,6 +927,7 @@ fn local_row(
                     t!("branch.menu.compare").to_string(),
                     compare_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Compare)
                 .disabled(compare_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -950,6 +960,7 @@ fn local_row(
                     t!("branch.menu.compare_three_way").to_string(),
                     three_way_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Compare)
                 .disabled(three_way_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -968,6 +979,7 @@ fn local_row(
                     t!("branch.menu.range_diff_previous").to_string(),
                     range_diff_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Compare)
                 .disabled(range_diff_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -982,6 +994,7 @@ fn local_row(
                     t!("branch.menu.checkout").to_string(),
                     checkout_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Checkout)
                 .disabled(checkout_blocked.is_some())
                 .on_click({
                     let entity = entity_menu.clone();
@@ -1012,6 +1025,7 @@ fn local_row(
                         t!("branch.menu.merge_into_current").to_string(),
                         merge_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Merge)
                     .disabled(merge_blocked.is_some())
                     .on_click({
                         let entity = entity_menu.clone();
@@ -1040,6 +1054,7 @@ fn local_row(
                         t!("branch.menu.create_from_here").to_string(),
                         create_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Branch)
                     .disabled(create_blocked.is_some())
                     .on_click({
                         let entity = entity_menu.clone();
@@ -1060,6 +1075,7 @@ fn local_row(
                         t!("branch.menu.rename").to_string(),
                         rename_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Rename)
                     .disabled(rename_blocked.is_some())
                     .on_click({
                         let entity = entity_menu.clone();
@@ -1077,6 +1093,7 @@ fn local_row(
                         t!("branch.menu.set_upstream").to_string(),
                         set_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Link)
                     .disabled(set_blocked.is_some())
                     .on_click({
                         let entity = entity_menu.clone();
@@ -1094,6 +1111,7 @@ fn local_row(
                         t!("branch.menu.unset_upstream").to_string(),
                         unset_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Unlink)
                     .disabled(unset_blocked.is_some())
                     .on_click({
                         let entity = entity_menu.clone();
@@ -1112,6 +1130,7 @@ fn local_row(
                         t!("branch.menu.delete").to_string(),
                         delete_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Delete)
                     .disabled(delete_blocked.is_some())
                     .on_click({
                         let entity = entity_menu.clone();
@@ -1249,6 +1268,7 @@ fn remote_row(
                     t!("branch.menu.checkout").to_string(),
                     blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Checkout)
                 .disabled(blocked.is_some())
                 .on_click({
                     let entity = entity_menu.clone();
@@ -1274,6 +1294,7 @@ fn remote_row(
                     t!("branch.menu.merge_into_current").to_string(),
                     blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Merge)
                 .disabled(blocked.is_some())
                 .on_click({
                     let entity = entity_menu.clone();
@@ -1300,6 +1321,7 @@ fn remote_row(
                     t!("branch.menu.create_from_here").to_string(),
                     blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Branch)
                 .disabled(blocked.is_some())
                 .on_click({
                     let entity = entity_menu.clone();
@@ -1372,6 +1394,7 @@ fn tag_row(
                     t!("branch.menu.show_only_tag").to_string(),
                     blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Solo)
                 .disabled(blocked.is_some())
                 .on_click({
                     let entity = menu_entity.clone();
@@ -1519,6 +1542,7 @@ fn submodule_row(
                         t!("branch.menu.open").to_string(),
                         open_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Open)
                     .disabled(open_blocked.is_some())
                     .on_click(open),
                 )
@@ -1527,6 +1551,7 @@ fn submodule_row(
                         t!("branch.menu.open_new_tab").to_string(),
                         open_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::OpenTab)
                     .disabled(open_blocked.is_some())
                     .on_click(open_new_tab),
                 )
@@ -1535,6 +1560,7 @@ fn submodule_row(
                         t!("branch.menu.open_new_window").to_string(),
                         open_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::OpenWindow)
                     .disabled(open_blocked.is_some())
                     .on_click(open_new_window),
                 )
@@ -1544,6 +1570,7 @@ fn submodule_row(
                         t!("branch.menu.update").to_string(),
                         update_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Fetch)
                     .disabled(update_blocked.is_some())
                     .on_click(update),
                 );
@@ -1553,6 +1580,7 @@ fn submodule_row(
                         t!("branch.menu.initialise").to_string(),
                         init_blocked.as_ref(),
                     ))
+                    .icon(MenuIcon::Initialise)
                     .disabled(init_blocked.is_some())
                     .on_click(init),
                 )
@@ -1561,11 +1589,11 @@ fn submodule_row(
             };
             let copy_path = menu_path.clone();
             menu.separator().item(
-                PopupMenuItem::new(t!("branch.menu.copy_path").to_string()).on_click(
-                    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                PopupMenuItem::new(t!("branch.menu.copy_path").to_string())
+                    .icon(MenuIcon::Copy)
+                    .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
-                    },
-                ),
+                    }),
             )
         },
     )
@@ -1741,6 +1769,7 @@ fn worktree_row(
                     t!("branch.menu.open").to_string(),
                     open_in_window_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Open)
                 .disabled(open_in_window_blocked.is_some())
                 .on_click(open),
             )
@@ -1749,6 +1778,7 @@ fn worktree_row(
                     t!("branch.menu.open_new_tab").to_string(),
                     open_in_window_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::OpenTab)
                 .disabled(open_in_window_blocked.is_some())
                 .on_click(open_new_tab),
             )
@@ -1757,6 +1787,7 @@ fn worktree_row(
                     t!("branch.menu.open_new_window").to_string(),
                     open_new_window_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::OpenWindow)
                 .disabled(open_new_window_blocked.is_some())
                 .on_click(open_new_window),
             )
@@ -1769,16 +1800,17 @@ fn worktree_row(
                     t!("branch.menu.remove").to_string(),
                     remove_blocked.as_ref(),
                 ))
+                .icon(MenuIcon::Delete)
                 .disabled(remove_blocked.is_some())
                 .on_click(remove),
             )
             .separator()
             .item(
-                PopupMenuItem::new(t!("branch.menu.copy_path").to_string()).on_click(
-                    move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                PopupMenuItem::new(t!("branch.menu.copy_path").to_string())
+                    .icon(MenuIcon::Copy)
+                    .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
-                    },
-                ),
+                    }),
             )
         },
     )

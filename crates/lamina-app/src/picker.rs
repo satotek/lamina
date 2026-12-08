@@ -38,6 +38,7 @@ use crate::settings::Settings;
 use crate::style::Design;
 use crate::tools::Tooling;
 use crate::ui;
+use crate::ui::MenuIcon;
 use crate::workspace::Workspace;
 
 /// Welcome screen: the whole window, and the only keyboard focus.
@@ -1477,17 +1478,27 @@ fn recent_row(
                 entity.update(cx, |picker, cx| picker.remove(position, cx));
             }
         };
-        menu.item(PopupMenuItem::new(t!("branch.menu.open").to_string()).on_click(open_current))
-            .item(
-                PopupMenuItem::new(t!("branch.menu.open_new_tab").to_string())
-                    .on_click(open_new_tab),
-            )
-            .item(
-                PopupMenuItem::new(t!("branch.menu.open_new_window").to_string())
-                    .on_click(open_new_window),
-            )
-            .separator()
-            .item(PopupMenuItem::new(t!("picker.remove_recent").to_string()).on_click(remove))
+        menu.item(
+            PopupMenuItem::new(t!("branch.menu.open").to_string())
+                .icon(MenuIcon::Open)
+                .on_click(open_current),
+        )
+        .item(
+            PopupMenuItem::new(t!("branch.menu.open_new_tab").to_string())
+                .icon(MenuIcon::OpenTab)
+                .on_click(open_new_tab),
+        )
+        .item(
+            PopupMenuItem::new(t!("branch.menu.open_new_window").to_string())
+                .icon(MenuIcon::OpenWindow)
+                .on_click(open_new_window),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(t!("picker.remove_recent").to_string())
+                .icon(MenuIcon::Remove)
+                .on_click(remove),
+        )
     })
     .into_any_element()
 }
@@ -1557,15 +1568,21 @@ fn ghq_row(
                 });
             }
         };
-        menu.item(PopupMenuItem::new(t!("branch.menu.open").to_string()).on_click(open_current))
-            .item(
-                PopupMenuItem::new(t!("branch.menu.open_new_tab").to_string())
-                    .on_click(open_new_tab),
-            )
-            .item(
-                PopupMenuItem::new(t!("branch.menu.open_new_window").to_string())
-                    .on_click(open_new_window),
-            )
+        menu.item(
+            PopupMenuItem::new(t!("branch.menu.open").to_string())
+                .icon(MenuIcon::Open)
+                .on_click(open_current),
+        )
+        .item(
+            PopupMenuItem::new(t!("branch.menu.open_new_tab").to_string())
+                .icon(MenuIcon::OpenTab)
+                .on_click(open_new_tab),
+        )
+        .item(
+            PopupMenuItem::new(t!("branch.menu.open_new_window").to_string())
+                .icon(MenuIcon::OpenWindow)
+                .on_click(open_new_window),
+        )
     })
     .into_any_element()
 }

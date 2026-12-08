@@ -29,9 +29,11 @@ use gpui::{
     Context, DismissEvent, Div, ElementId, EntityId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Stateful, Styled as _, Subscription, WeakEntity, Window, div,
 };
+use gpui_component::Icon;
 use gpui_component::menu::{ContextMenu, ContextMenuExt as _, PopupMenu};
+use gpui_kit_assets::IconName;
 
-use crate::style::Design;
+use crate::style::{self, Design};
 
 thread_local! {
     /// The context menus up on this thread, kept in step with their close.
@@ -123,6 +125,117 @@ fn note_menu_open(window: &mut Window, cx: &mut Context<PopupMenu>) {
         });
         OPEN_MENUS.with(|menus| menus.borrow_mut().add(menu, dismiss));
     });
+}
+
+/// The glyph a menu entry leads with, named for what the entry does.
+///
+/// Entries name a verb rather than an icon so the same command draws the same
+/// glyph in every menu it appears in: copy is one picture whether it copies a
+/// commit ID or a path. Refs, tags, worktrees and stashes use the app's own
+/// glyphs, so a menu entry matches the badge and sidebar row it acts on.
+///
+/// A menu with any glyph reserves the column for every entry, so an entry with
+/// no natural picture still lines up; leave such entries without one rather
+/// than inventing a glyph. Entries with a checkmark must not take one: the
+/// check is drawn in the same column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuIcon {
+    Copy,
+    Open,
+    OpenTab,
+    OpenWindow,
+    OpenExternal,
+    Editor,
+    Reveal,
+    Checkout,
+    CherryPick,
+    Revert,
+    Rebase,
+    Merge,
+    Reset,
+    Edit,
+    Rename,
+    Delete,
+    Create,
+    Branch,
+    Tag,
+    Worktree,
+    Patch,
+    Compare,
+    Fetch,
+    Prune,
+    Link,
+    Unlink,
+    Hide,
+    Show,
+    Solo,
+    History,
+    Blame,
+    Lock,
+    Unlock,
+    Lfs,
+    Ignore,
+    Discard,
+    Stage,
+    Unstage,
+    StashApply,
+    StashPop,
+    Combine,
+    Initialise,
+    Remove,
+    Command,
+    PullRequest,
+}
+
+impl From<MenuIcon> for Icon {
+    fn from(icon: MenuIcon) -> Self {
+        let glyph = |data: &'static [u8]| Icon::default().data(data);
+        match icon {
+            MenuIcon::Copy => IconName::Copy.into(),
+            MenuIcon::Open => IconName::FolderOpen.into(),
+            MenuIcon::OpenTab => IconName::SquarePlus.into(),
+            MenuIcon::OpenWindow => IconName::AppWindow.into(),
+            MenuIcon::OpenExternal => IconName::ExternalLink.into(),
+            MenuIcon::Editor => IconName::Code.into(),
+            MenuIcon::Reveal => IconName::Locate.into(),
+            MenuIcon::Checkout => IconName::ArrowRightLeft.into(),
+            MenuIcon::CherryPick => IconName::Cherry.into(),
+            MenuIcon::Revert => IconName::Undo2.into(),
+            MenuIcon::Rebase => IconName::GitPullRequestArrow.into(),
+            MenuIcon::Merge => IconName::GitMerge.into(),
+            MenuIcon::Reset => IconName::RotateCcw.into(),
+            MenuIcon::Edit => IconName::Pencil.into(),
+            MenuIcon::Rename => IconName::TextCursorInput.into(),
+            MenuIcon::Delete | MenuIcon::Discard => IconName::Trash.into(),
+            MenuIcon::Create | MenuIcon::Stage => IconName::Plus.into(),
+            MenuIcon::Unstage => IconName::Minus.into(),
+            MenuIcon::Branch => glyph(style::glyph::BRANCH),
+            MenuIcon::Tag => glyph(style::glyph::TAG),
+            MenuIcon::Worktree => glyph(style::glyph::WORKTREE),
+            MenuIcon::Patch => IconName::FileDown.into(),
+            MenuIcon::Compare => IconName::GitCompareArrows.into(),
+            MenuIcon::Fetch => IconName::RefreshCw.into(),
+            MenuIcon::Prune => IconName::Scissors.into(),
+            MenuIcon::Link => IconName::Link.into(),
+            MenuIcon::Unlink => IconName::Unlink.into(),
+            MenuIcon::Hide => IconName::EyeOff.into(),
+            MenuIcon::Show => IconName::Eye.into(),
+            MenuIcon::Solo => IconName::Focus.into(),
+            MenuIcon::History => IconName::FileClock.into(),
+            MenuIcon::Blame => IconName::ScrollText.into(),
+            MenuIcon::Lock => IconName::Lock.into(),
+            MenuIcon::Unlock => IconName::LockOpen.into(),
+            MenuIcon::Lfs => IconName::HardDrive.into(),
+            MenuIcon::Ignore => IconName::FileX.into(),
+            MenuIcon::StashApply => IconName::ArchiveRestore.into(),
+            MenuIcon::StashPop => IconName::PackageOpen.into(),
+            MenuIcon::Combine => IconName::Combine.into(),
+            MenuIcon::Initialise => IconName::Play.into(),
+            MenuIcon::Remove => IconName::X.into(),
+            MenuIcon::Command => IconName::SquareTerminal.into(),
+            MenuIcon::PullRequest => IconName::GitPullRequest.into(),
+        }
+    }
 }
 
 /// A menu label that says why it is disabled; a popup item has no tooltip, so

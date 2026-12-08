@@ -29,6 +29,7 @@ use lamina_core::{ChangeKind, StashInfo};
 
 use crate::repo_view::RepoView;
 use crate::style::{self, Design};
+use crate::ui::MenuIcon;
 use crate::ui::RowTipExt as _;
 
 /// Title of the stash dialog and of the notifications it raises.
@@ -344,32 +345,39 @@ pub(crate) fn sidebar_row(
                 }
             };
             let blocked = busy.then_some(t!("branch.reason.busy").to_string());
-            menu.item(PopupMenuItem::new(t!("stash.reveal").to_string()).on_click(reveal))
-                .item(
-                    PopupMenuItem::new(crate::ui::menu_label(
-                        t!("stash.apply").to_string(),
-                        blocked.as_ref(),
-                    ))
-                    .disabled(blocked.is_some())
-                    .on_click(apply),
-                )
-                .item(
-                    PopupMenuItem::new(crate::ui::menu_label(
-                        t!("stash.pop_button").to_string(),
-                        blocked.as_ref(),
-                    ))
-                    .disabled(blocked.is_some())
-                    .on_click(pop),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(crate::ui::menu_label(
-                        t!("stash.drop").to_string(),
-                        blocked.as_ref(),
-                    ))
-                    .disabled(blocked.is_some())
-                    .on_click(drop),
-                )
+            menu.item(
+                PopupMenuItem::new(t!("stash.reveal").to_string())
+                    .icon(MenuIcon::Reveal)
+                    .on_click(reveal),
+            )
+            .item(
+                PopupMenuItem::new(crate::ui::menu_label(
+                    t!("stash.apply").to_string(),
+                    blocked.as_ref(),
+                ))
+                .icon(MenuIcon::StashApply)
+                .disabled(blocked.is_some())
+                .on_click(apply),
+            )
+            .item(
+                PopupMenuItem::new(crate::ui::menu_label(
+                    t!("stash.pop_button").to_string(),
+                    blocked.as_ref(),
+                ))
+                .icon(MenuIcon::StashPop)
+                .disabled(blocked.is_some())
+                .on_click(pop),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(crate::ui::menu_label(
+                    t!("stash.drop").to_string(),
+                    blocked.as_ref(),
+                ))
+                .icon(MenuIcon::Delete)
+                .disabled(blocked.is_some())
+                .on_click(drop),
+            )
         },
     )
     .into_any_element()

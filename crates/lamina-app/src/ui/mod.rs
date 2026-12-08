@@ -56,7 +56,7 @@ pub(crate) use focus::focus_input;
 pub use form_dialog::FormDialog;
 pub use hscrollbar::{h_scrollbar, h_scrollbar_tinted};
 pub use lfs::{install_hint, lfs_badge, lfs_card};
-pub use menu::{context_menu, menu_label};
+pub use menu::{MenuIcon, context_menu, menu_label};
 pub use panel::{Panel, panel, path_label, scrolling_list};
 pub use path_text::{file_directory, path_tooltip};
 pub use rail::{RAIL_WIDTH, rail, rail_item};

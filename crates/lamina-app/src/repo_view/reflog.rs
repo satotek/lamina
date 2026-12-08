@@ -25,6 +25,7 @@ use super::history_ops::head_target;
 use crate::data;
 use crate::style::{self, Design};
 use crate::ui;
+use crate::ui::MenuIcon;
 use crate::worktree_panel::MainMode;
 
 /// Entries read per reflog. Enough to cover a session's work; the rest of a
@@ -759,6 +760,7 @@ impl RepoView {
                                     t!("reflog.restore_menu").to_string(),
                                     reason.as_ref(),
                                 ))
+                                .icon(MenuIcon::Reset)
                                 .disabled(reason.is_some())
                                 .on_click(handler),
                             )
@@ -767,6 +769,7 @@ impl RepoView {
                                     t!("reflog.range_diff_menu").to_string(),
                                     range_diff_blocked.as_ref(),
                                 ))
+                                .icon(MenuIcon::Compare)
                                 .disabled(range_diff_blocked.is_some())
                                 .on_click(
                                     move |_: &gpui::ClickEvent,

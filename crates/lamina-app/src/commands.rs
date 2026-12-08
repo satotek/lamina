@@ -25,6 +25,7 @@ use serde::Deserialize;
 
 use crate::actions::REPO_VIEW;
 use crate::settings;
+use crate::ui::MenuIcon;
 
 /// Where a custom command may appear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -392,7 +393,8 @@ pub fn submenu(
     if entries.is_empty() {
         return menu;
     }
-    menu.submenu(
+    menu.submenu_with_icon(
+        Some(MenuIcon::Command.into()),
         t!("commands.menu").to_string(),
         window,
         cx,
