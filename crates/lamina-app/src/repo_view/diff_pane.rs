@@ -69,44 +69,23 @@ impl RepoView {
                 None => left.flex_basis(relative(super::split::files_fraction(cx))),
             }
         };
-        let files = |this: &Self, cx: &mut App| {
-            vec![
-                this.files_summary(design, cx).into_any_element(),
-                this.file_list(design, cx).into_any_element(),
-            ]
-        };
-        let (head, files) = if self.mode == MainMode::Reflog {
-            // The reflog row is the commit on screen: the history selection is
-            // left where it was, so its details must not stand in.
-            (
-                self.reflog_details(design).into_any_element(),
-                files(self, cx),
-            )
-        } else if self.uncommitted_selected {
-            (
-                self.uncommitted_details_column(design).into_any_element(),
-                Vec::new(),
-            )
-        } else if self.selection.is_multi() {
+        // The stream carries the details and the files at its top, so the
+        // diff gets the whole pane instead of sharing it with a short row.
+        if self.commit_stream_active(cx) {
+            return self.commit_stream_pane(design, cx);
+        }
+        let head = self.details_head(design);
+        let files = if self.uncommitted_selected && self.mode != MainMode::Reflog {
+            Vec::new()
+        } else if self.selection.is_multi() && self.files.is_none() {
             // Until the range's file list arrives there is nothing to show;
             // the diff side says what it is waiting for.
-            (
-                self.commit_selection_summary(design).into_any_element(),
-                if self.files.is_some() {
-                    files(self, cx)
-                } else {
-                    Vec::new()
-                },
-            )
+            Vec::new()
         } else {
-            let source = self.source();
-            let commit = self
-                .selected
-                .and_then(|index| source.as_ref().and_then(|source| source.commit(index)));
-            (
-                self.commit_details(commit, design).into_any_element(),
-                files(self, cx),
-            )
+            vec![
+                self.files_summary(design, true, cx).into_any_element(),
+                self.file_list(design, cx).into_any_element(),
+            ]
         };
         left = if stacked && !files.is_empty() {
             // Above the diff the column is wide and short: the message and
@@ -198,15 +177,6 @@ impl RepoView {
                     self.tree_pane(design, cx)
                 } else if self.mode != MainMode::Reflog && self.uncommitted_selected {
                     self.uncommitted_diff_pane(design, cx)
-                } else if self.commit_stream_active(cx) {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.commit_stream_header(design, cx))
-                        .child(self.real_diff_body(design, cx))
-                        .into_any_element()
                 } else {
                     div()
                         .flex()
@@ -266,6 +236,52 @@ impl RepoView {
                     .child(left)
                     .child(right),
             )
+            .into_any_element()
+    }
+
+    /// What sits above the files: the commit, the reflog entry, the range
+    /// summary or the uncommitted changes, whichever is on screen.
+    pub(super) fn details_head(&self, design: &Design) -> AnyElement {
+        if self.mode == MainMode::Reflog {
+            // The reflog row is the commit on screen: the history selection is
+            // left where it was, so its details must not stand in.
+            self.reflog_details(design)
+        } else if self.uncommitted_selected {
+            self.uncommitted_details_column(design).into_any_element()
+        } else if self.selection.is_multi() {
+            self.commit_selection_summary(design)
+        } else {
+            let source = self.source();
+            let commit = self
+                .selected
+                .and_then(|index| source.as_ref().and_then(|source| source.commit(index)));
+            self.commit_details(commit, design)
+        }
+    }
+
+    /// The side-by-side diff side while it runs through every file: the
+    /// stream's bar and the one scroll holding the details, the files and
+    /// their diffs.
+    fn commit_stream_pane(&self, design: &Design, cx: &mut App) -> AnyElement {
+        let measured_height = self.details_height.clone();
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .h_full()
+            .min_h_0()
+            .min_w_0()
+            .bg(design.background)
+            .border_t_1()
+            .border_color(design.border)
+            .on_children_prepainted(move |bounds: Vec<gpui::Bounds<gpui::Pixels>>, _, _| {
+                // The expanded message is bounded by the pane it scrolls in.
+                if let Some(body) = bounds.last() {
+                    measured_height.set(Some(f32::from(body.size.height)));
+                }
+            })
+            .child(self.commit_stream_header(design, cx))
+            .child(self.commit_stream_body(design, cx))
             .into_any_element()
     }
 
@@ -406,37 +422,42 @@ impl RepoView {
     }
 
     fn real_diff_body(&self, design: &Design, cx: &mut App) -> AnyElement {
+        if let Some(status) = self.files_status() {
+            return status.render(design);
+        }
+        self.diff_content(design, cx)
+    }
+
+    /// Why there are no files to diff yet, or none at all.
+    pub(super) fn files_status(&self) -> Option<FilesStatus> {
         if let Some(error) = &self.files_error {
-            return message(error, design.remove_text, design);
+            return Some(FilesStatus::Error(error.clone()));
         }
         if self.selection.is_multi() {
             if let Some(error) = self.selection_diff.error() {
-                return message(error, design.remove_text, design);
+                return Some(FilesStatus::Error(error.to_owned()));
             }
             if self.selection_diff.plan().is_none() {
-                return loading(t!("details.reading_range").as_ref(), design);
+                return Some(FilesStatus::Loading(
+                    t!("details.reading_range").to_string(),
+                ));
             }
         }
         let Some(files) = &self.files else {
-            let text = if self.selection.is_multi() {
+            return Some(FilesStatus::Loading(if self.selection.is_multi() {
                 t!("details.comparing_range").to_string()
             } else {
                 t!("details.reading_files").to_string()
-            };
-            return loading(&text, design);
+            }));
         };
         if files.is_empty() {
-            let text = if self.selection.is_multi() {
+            return Some(FilesStatus::Empty(if self.selection.is_multi() {
                 t!("details.no_range_changes").to_string()
             } else {
                 t!("details.no_commit_changes").to_string()
-            };
-            return message(&text, design.muted, design);
+            }));
         }
-        if self.commit_stream_active(cx) {
-            return self.commit_stream_body(design, cx);
-        }
-        self.diff_content(design, cx)
+        None
     }
 
     fn diff_content(&self, design: &Design, cx: &mut App) -> AnyElement {
@@ -558,6 +579,23 @@ impl RepoView {
             },
             cx,
         )
+    }
+}
+
+/// What the diff side shows in place of files it does not have.
+pub(super) enum FilesStatus {
+    Loading(String),
+    Error(String),
+    Empty(String),
+}
+
+impl FilesStatus {
+    pub(super) fn render(&self, design: &Design) -> AnyElement {
+        match self {
+            Self::Loading(text) => loading(text, design),
+            Self::Error(text) => message(text, design.remove_text, design),
+            Self::Empty(text) => message(text, design.muted, design),
+        }
     }
 }
 

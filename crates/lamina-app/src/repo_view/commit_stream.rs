@@ -1,12 +1,14 @@
 //! Every file of a commit's diff in one scroll, for the side-by-side History
 //! layout.
 //!
-//! Side by side, the details sit in a short row above the diff, so picking
-//! files one at a time from that row is slow work. Instead the diff pane runs
-//! through all the files: each one is a section with its own header, and the
-//! file list above only jumps to a section. Sections fetch their diff when
-//! they come near the viewport, like the stacked working-tree pane, and a
-//! long one shows its first rows with the rest behind "show more".
+//! Side by side, a row of details above the diff would leave both the file
+//! list and the diff short. Instead the diff side is one scroll: the commit's
+//! details, then every changed file as a list, then each file as a section
+//! with its own header. The list scrolls away as the diffs are read; the bar
+//! above the scroll names the file in view and steps between files. Sections
+//! fetch their diff when they come near the viewport, like the stacked
+//! working-tree pane, and a long one shows its first rows with the rest behind
+//! "show more".
 //!
 //! The stream belongs to one commit (or one selected range) with one set of
 //! diff options; a change of either starts it over at the top.
@@ -22,10 +24,11 @@ use gpui::{
     ListState, ParentElement, Styled, div, list, px,
 };
 use gpui_component::scroll::Scrollbar;
+use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName;
 use lamina_core::diff::GapAction;
 use lamina_core::session::{DiffOptions, DiffRequest, DiffTicket, DiffView, RepositorySession};
-use lamina_core::{FileChange, Oid};
+use lamina_core::{FileChange, FileStat, Oid};
 
 use super::RepoView;
 use super::uncommitted_diff::{DEFAULT_ROW_CAP, ROW_CAP_STEP, capped_slice};
@@ -39,6 +42,12 @@ const LOOKAHEAD_SECTIONS: usize = 2;
 /// The height an unmeasured section is assumed to take.
 const ESTIMATED_SECTION_HEIGHT: f32 = 180.0;
 const STREAM_OVERDRAW: f32 = 400.0;
+/// The list items before the first section: the details, then the files.
+const LEAD_ITEMS: usize = 2;
+const FILES_ITEM: usize = 1;
+/// Files the list at the top draws; past these the bar's arrows reach the
+/// rest, so a huge commit does not lay out thousands of rows per frame.
+const MAX_LISTED_FILES: usize = 400;
 
 /// What the stream shows the diff of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +119,7 @@ impl Default for CommitStream {
             files: None,
             options: DiffOptions::default(),
             sections: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(STREAM_OVERDRAW)),
+            list: ListState::new(LEAD_ITEMS, ListAlignment::Top, px(STREAM_OVERDRAW)),
             in_flight: HashMap::new(),
             pending: Rc::new(RefCell::new(Vec::new())),
             defer_scheduled: Rc::new(Cell::new(false)),
@@ -120,7 +129,7 @@ impl Default for CommitStream {
 
 impl CommitStream {
     /// Starts over for another commit, file list or set of options, and keeps
-    /// everything when none of them changed.
+    /// everything when none of them changed. Says whether it started over.
     fn sync(
         &mut self,
         source: StreamSource,
@@ -128,13 +137,13 @@ impl CommitStream {
         options: DiffOptions,
         zoom: f32,
         session: &dyn RepositorySession,
-    ) {
+    ) -> bool {
         let same_files = self
             .files
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, files));
         if self.source == Some(source) && same_files && self.options == options {
-            return;
+            return false;
         }
         self.cancel_all(Some(session));
         self.source = Some(source);
@@ -151,8 +160,11 @@ impl CommitStream {
                 visible_cap: DEFAULT_ROW_CAP,
             })
             .collect();
-        self.list
-            .reset_with_uniform_height(self.sections.len(), px(ESTIMATED_SECTION_HEIGHT * zoom));
+        self.list.reset_with_uniform_height(
+            LEAD_ITEMS + self.sections.len(),
+            px(ESTIMATED_SECTION_HEIGHT * zoom),
+        );
+        true
     }
 
     fn cancel_all(&mut self, session: Option<&dyn RepositorySession>) {
@@ -172,7 +184,7 @@ impl CommitStream {
         self.source = None;
         self.files = None;
         self.sections.clear();
-        self.list.reset(0);
+        self.list.reset(LEAD_ITEMS);
     }
 
     fn needs_fetch(&self, index: usize) -> bool {
@@ -214,14 +226,14 @@ impl CommitStream {
             Err(_) => Vec::new(),
         });
         section.outcome = Some(outcome);
-        self.list.splice(index..index + 1, 1);
+        self.splice(index);
         true
     }
 
     fn toggle_collapsed(&mut self, index: usize) {
         if let Some(section) = self.sections.get_mut(index) {
             section.collapsed = !section.collapsed;
-            self.list.splice(index..index + 1, 1);
+            self.splice(index);
         }
     }
 
@@ -243,7 +255,7 @@ impl CommitStream {
             }
         }
         if changed || section.context.notice().is_some() {
-            self.list.splice(index..index + 1, 1);
+            self.splice(index);
             return true;
         }
         false
@@ -256,16 +268,51 @@ impl CommitStream {
             } else {
                 section.visible_cap.saturating_add(ROW_CAP_STEP)
             };
-            self.list.splice(index..index + 1, 1);
+            self.splice(index);
         }
     }
 
-    fn scroll_to(&mut self, index: usize) {
+    /// Has the list measure a section again after its content changed.
+    fn splice(&self, index: usize) {
+        let item = LEAD_ITEMS + index;
+        self.list.splice(item..item + 1, 1);
+    }
+
+    fn scroll_to(&self, index: usize) {
         if index < self.sections.len() {
-            self.list.scroll_to(ListOffset {
-                item_ix: index,
-                offset_in_item: px(0.0),
-            });
+            self.scroll_to_item(LEAD_ITEMS + index);
+        }
+    }
+
+    fn scroll_to_item(&self, item_ix: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.0),
+        });
+    }
+
+    /// The section at the top of the viewport; none while the details or the
+    /// file list are still there.
+    fn current(&self) -> Option<usize> {
+        let index = self
+            .list
+            .logical_scroll_top()
+            .item_ix
+            .checked_sub(LEAD_ITEMS)?;
+        (index < self.sections.len()).then_some(index)
+    }
+
+    /// The section `delta` files away from the one in view. From the top,
+    /// "next" is the first file.
+    fn step(&self, delta: isize) -> Option<usize> {
+        let last = self.sections.len().checked_sub(1)?;
+        match self.current() {
+            None if delta > 0 => Some(0),
+            None => None,
+            Some(current) => {
+                let target = current.checked_add_signed(delta)?.min(last);
+                (target != current).then_some(target)
+            }
         }
     }
 }
@@ -295,9 +342,14 @@ impl RepoView {
         };
         let options = super::history_diff_options(cx);
         let zoom = crate::settings::Settings::get(cx).appearance.zoom();
-        self.commit_stream
-            .sync(source, files, options, zoom, session.as_ref());
-        self.commit_stream.scroll_to(index);
+        // A new stream opens at its details: the file picked with the commit is
+        // only the default, and jumping past the files to it would hide them.
+        if !self
+            .commit_stream
+            .sync(source, files, options, zoom, session.as_ref())
+        {
+            self.commit_stream.scroll_to(index);
+        }
         self.diff_options = options;
         self.selected_file = Some(index);
         self.notify_if_active(cx);
@@ -338,6 +390,29 @@ impl RepoView {
         true
     }
 
+    /// Moves the stream to the previous or next file.
+    fn step_commit_stream(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(index) = self.commit_stream.step(delta) {
+            self.commit_stream.scroll_to(index);
+            self.selected_file = Some(index);
+            self.notify_if_active(cx);
+        }
+    }
+
+    fn scroll_commit_stream_to_files(&mut self, cx: &mut Context<Self>) {
+        self.commit_stream.scroll_to_item(FILES_ITEM);
+        self.notify_if_active(cx);
+    }
+
+    /// Whether the sections are of the files on screen; between a new commit
+    /// and its first sync they still hold the last one's.
+    fn commit_stream_current(&self) -> bool {
+        match (&self.commit_stream.files, &self.files) {
+            (Some(stream), Some(files)) => Arc::ptr_eq(stream, files),
+            _ => false,
+        }
+    }
+
     fn toggle_commit_stream_section(&mut self, index: usize, cx: &mut Context<Self>) {
         self.commit_stream.toggle_collapsed(index);
         self.notify_if_active(cx);
@@ -360,12 +435,66 @@ impl RepoView {
         self.notify_if_active(cx);
     }
 
-    /// The header above the stream: how many files, and the view toggles.
+    /// The bar above the stream: the file in view and the arrows between
+    /// files, or how many files changed while the top is in view, then the
+    /// view toggles.
     pub(super) fn commit_stream_header(&self, design: &Design, cx: &App) -> AnyElement {
-        let count = self.commit_stream.sections.len();
+        let live = self.commit_stream_current();
+        let count = if live {
+            self.commit_stream.sections.len()
+        } else {
+            0
+        };
+        let current = live.then(|| self.commit_stream.current()).flatten();
         let maximized = self.details_maximized(cx);
         let entity = self.entity();
-        div()
+
+        let label = match current.and_then(|index| self.commit_stream.sections.get(index)) {
+            Some(section) => {
+                let (name, dir) = style::path_parts(&section.change.path);
+                let files_entity = entity.clone();
+                div()
+                    .id("stream-current-file")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .px_1()
+                    .rounded(design.px(4.0))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(design.field))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(t!("diff.stream.file_list").to_string()).build(window, cx)
+                    })
+                    .on_click(move |_, _window, cx| {
+                        files_entity.update(cx, |this, cx| this.scroll_commit_stream_to_files(cx));
+                    })
+                    .child(ui::change_badge(section.change.kind, design))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(design.px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.to_owned()),
+                    )
+                    .when_some(dir, |row, dir| {
+                        row.child(ui::file_directory(dir, 160.0, design))
+                    })
+                    .into_any_element()
+            }
+            None => div()
+                .truncate()
+                .text_color(design.muted)
+                .child(if count == 0 {
+                    String::new()
+                } else {
+                    t!("diff.header.changed", count = count).to_string()
+                })
+                .into_any_element(),
+        };
+
+        let mut bar = div()
             .flex()
             .items_center()
             .gap_2()
@@ -376,19 +505,38 @@ impl RepoView {
             .border_b_1()
             .border_color(design.border)
             .text_size(design.px(11.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(design.muted)
-                    .child(if count == 0 {
-                        String::new()
-                    } else {
-                        t!("diff.header.changed", count = count).to_string()
-                    }),
-            )
-            .child(diff_view::wrap_toggle("stream-toggle-wrap-lines", cx))
+            .child(div().flex().flex_1().min_w_0().child(label));
+        if count > 0 {
+            let position = match current {
+                Some(index) => format!("{} / {count}", index + 1),
+                None => String::new(),
+            };
+            let previous_entity = entity.clone();
+            let next_entity = entity.clone();
+            bar = bar
+                .child(div().flex_none().text_color(design.muted).child(position))
+                .child(
+                    ui::icon_button("stream-previous-file", IconName::ChevronUp)
+                        .size(ButtonSize::Tiny)
+                        .ghost()
+                        .disabled(current.is_none_or(|index| index == 0))
+                        .tooltip(t!("diff.stream.previous_file").to_string())
+                        .on_click(move |_event, _window, cx| {
+                            previous_entity.update(cx, |this, cx| this.step_commit_stream(-1, cx));
+                        }),
+                )
+                .child(
+                    ui::icon_button("stream-next-file", IconName::ChevronDown)
+                        .size(ButtonSize::Tiny)
+                        .ghost()
+                        .disabled(current.is_some_and(|index| index + 1 >= count))
+                        .tooltip(t!("diff.stream.next_file").to_string())
+                        .on_click(move |_event, _window, cx| {
+                            next_entity.update(cx, |this, cx| this.step_commit_stream(1, cx));
+                        }),
+                );
+        }
+        bar.child(diff_view::wrap_toggle("stream-toggle-wrap-lines", cx))
             .child(
                 ui::icon_button(
                     "stream-toggle-details-maximized",
@@ -408,20 +556,25 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// Every file's section in one virtualized scroll.
+    /// The details, the file list and every file's section in one
+    /// virtualized scroll.
     pub(super) fn commit_stream_body(&self, design: &Design, cx: &mut App) -> AnyElement {
         let colors = DiffColors::from_design(design);
         let diff_style = DiffStyle::from_settings(cx, &design.mono);
         let render_design = design.clone();
         let entity = self.entity();
-        let sections: Rc<[Section]> = Rc::from(self.commit_stream.sections.as_slice());
+        let sections: Rc<[Section]> = if self.commit_stream_current() {
+            Rc::from(self.commit_stream.sections.as_slice())
+        } else {
+            Rc::from(Vec::new())
+        };
         let fetch: Rc<[bool]> = (0..sections.len())
             .map(|index| self.commit_stream.needs_fetch(index))
             .collect();
+        let counts = self.file_counts();
         let pending = Rc::clone(&self.commit_stream.pending);
         let defer_scheduled = Rc::clone(&self.commit_stream.defer_scheduled);
         let list_state = self.commit_stream.list.clone();
-        let selected = self.selected_file;
 
         div()
             .relative()
@@ -429,7 +582,18 @@ impl RepoView {
             .min_h_0()
             .min_w_0()
             .child(
-                list(list_state.clone(), move |index, window, cx| {
+                list(list_state.clone(), move |item, window, cx| {
+                    if item < LEAD_ITEMS {
+                        // The details and the files are the view's own; they
+                        // are read when the list lays them out.
+                        let this = entity.read(cx);
+                        return if item == 0 {
+                            this.details_head(&render_design)
+                        } else {
+                            this.stream_file_list(&render_design, cx)
+                        };
+                    }
+                    let index = item - LEAD_ITEMS;
                     let Some(section) = sections.get(index) else {
                         return div().into_any_element();
                     };
@@ -447,10 +611,14 @@ impl RepoView {
                             });
                         }
                     }
+                    let stat = counts
+                        .as_ref()
+                        .and_then(|counts| counts.get(index))
+                        .and_then(Option::as_ref);
                     render_section(
                         index,
                         section,
-                        selected == Some(index),
+                        stat,
                         &render_design,
                         &colors,
                         &diff_style,
@@ -461,6 +629,62 @@ impl RepoView {
             )
             .child(Scrollbar::vertical(&list_state).id("commit-stream-list"))
             .into_any_element()
+    }
+
+    /// Every changed file under the details; a click scrolls to its section.
+    fn stream_file_list(&self, design: &Design, cx: &App) -> AnyElement {
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .pb_2()
+            .border_b_1()
+            .border_color(design.border);
+        if let Some(status) = self.files_status() {
+            return column.child(status.render(design)).into_any_element();
+        }
+        let Some(files) = &self.files else {
+            return column.into_any_element();
+        };
+        let counts = self.file_counts();
+        let entity = self.entity();
+        column = column.child(self.files_summary(design, false, cx));
+        for (index, change) in files.iter().enumerate().take(MAX_LISTED_FILES) {
+            let (name, dir) = style::path_parts(&change.path);
+            let click_entity = entity.clone();
+            let row = ui::list_row(("stream-file", index), ui::RowState::NORMAL, design)
+                .px_3p5()
+                .cursor_pointer()
+                .child(ui::change_badge(change.kind, design))
+                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                .when_some(dir, |row, dir| {
+                    row.child(ui::file_directory(dir, 160.0, design))
+                })
+                .when_some(
+                    counts
+                        .as_ref()
+                        .and_then(|counts| counts.get(index))
+                        .and_then(Option::as_ref),
+                    |row, stat| row.child(super::details::file_stat_label(stat, design)),
+                )
+                .on_click(move |_, _window, cx| {
+                    click_entity.update(cx, |this, cx| this.select_file(index, cx));
+                });
+            column = column.child(ui::path_tooltip(row, change.path.clone()));
+        }
+        if files.len() > MAX_LISTED_FILES {
+            column = column.child(note(
+                t!(
+                    "diff.stream.more_files",
+                    count = files.len() - MAX_LISTED_FILES
+                )
+                .to_string(),
+                design.muted,
+                design,
+            ));
+        }
+        column.into_any_element()
     }
 }
 
@@ -477,7 +701,7 @@ fn note(text: String, color: gpui::Hsla, design: &Design) -> AnyElement {
 fn render_section(
     index: usize,
     section: &Section,
-    selected: bool,
+    stat: Option<&FileStat>,
     design: &Design,
     colors: &DiffColors,
     diff_style: &DiffStyle,
@@ -503,8 +727,6 @@ fn render_section(
         .border_t_1()
         .border_b_1()
         .border_color(design.border)
-        // The file the list above points at, so a jump shows where it landed.
-        .when(selected, |header| header.bg(design.field))
         .text_size(design.px(12.0))
         .cursor_pointer()
         .child(
@@ -546,6 +768,9 @@ fn render_section(
         )
         .when_some(encoding, |row, label| {
             row.child(ui::status_badge(label, BadgeTone::Neutral, design))
+        })
+        .when_some(stat, |row, stat| {
+            row.child(super::details::file_stat_label(stat, design))
         })
         .on_click(move |_, _window, cx| {
             toggle_entity.update(cx, |this, cx| this.toggle_commit_stream_section(index, cx));
@@ -692,10 +917,10 @@ mod tests {
         // Enough sections that the stream is taller than the pane and a jump
         // has somewhere to scroll to.
         repo.write("Cargo.lock", "lock\n");
-        for index in 0..29 {
+        for index in 0..49 {
             repo.write(&format!("file{index:02}.txt"), "text\n");
         }
-        repo.commit("thirty files");
+        repo.commit("fifty files");
 
         let window = cx.add_window(|window, cx| {
             RepoView::new(Launch::open_quiet(repo.path(), None), window, cx)
@@ -707,7 +932,15 @@ mod tests {
         });
         cx.update(|_, cx| view.update(cx, |view, cx| view.select(Some(0), cx)));
         wait_until(&view, &mut cx, "the stream", |view| {
-            view.commit_stream.sections.len() == 30
+            view.commit_stream.sections.len() == 50
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(&cx, |view, _| {
+            assert_eq!(
+                view.commit_stream.current(),
+                None,
+                "a new stream opens at the details and the file list"
+            );
         });
 
         let collapsed = view.read_with(&cx, |view, _| {
@@ -726,11 +959,18 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         view.read_with(&cx, |view, _| {
             assert_eq!(view.selected_file, Some(20));
-            assert_eq!(view.commit_stream.list.logical_scroll_top().item_ix, 20);
+            assert_eq!(view.commit_stream.current(), Some(20));
             assert!(
                 view.diff.view().is_none(),
                 "the stream replaces the one-file diff"
             );
+        });
+
+        cx.update(|_, cx| view.update(cx, |view, cx| view.step_commit_stream(1, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(&cx, |view, _| {
+            assert_eq!(view.commit_stream.current(), Some(21), "the bar's arrow");
+            assert_eq!(view.selected_file, Some(21));
         });
     }
 

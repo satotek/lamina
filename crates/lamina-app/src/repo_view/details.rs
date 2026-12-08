@@ -829,7 +829,7 @@ impl RepoView {
     /// "N files" and the commit's line counts once the stat has arrived; the
     /// selected file's counts stand in until then. The trailing buttons switch
     /// the list below between one row per file and a grouped tree.
-    pub(super) fn files_summary(&self, design: &Design, cx: &App) -> AnyElement {
+    pub(super) fn files_summary(&self, design: &Design, mode_toggle: bool, cx: &App) -> AnyElement {
         let files = self.files.as_ref().map_or(0, |files| files.len());
         let row = div()
             .flex()
@@ -891,7 +891,9 @@ impl RepoView {
             );
         }
         row.child(left)
-            .child(self.file_list_mode_toggle(Settings::get(cx).history.file_list_mode))
+            .when(mode_toggle, |row| {
+                row.child(self.file_list_mode_toggle(Settings::get(cx).history.file_list_mode))
+            })
             .into_any_element()
     }
 
@@ -961,6 +963,17 @@ impl RepoView {
             }
         }
         Some((added, removed))
+    }
+
+    /// Each changed file's line counts, aligned with `self.files`.
+    pub(super) fn file_counts(&self) -> Option<Arc<Vec<Option<FileStat>>>> {
+        let files = self.files.as_ref()?;
+        Some(self.file_list_cache.borrow_mut().counts(
+            files,
+            self.range_diff_active(),
+            self.stat.get(),
+            self.selection_diff.comparison(),
+        ))
     }
 
     pub(super) fn file_list(&self, design: &Design, cx: &App) -> AnyElement {
