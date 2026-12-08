@@ -255,6 +255,18 @@ impl WorktreePanel {
                 (Some(error), _) => {
                     crate::ui::message(error, design.danger(), design).into_any_element()
                 }
+                // Nothing is computed until a file is picked, so without one the
+                // missing view means "nothing to show", not "still working".
+                (None, None) if selected.is_none() => {
+                    let clean =
+                        snapshot.status.unstaged.is_empty() && snapshot.status.staged.is_empty();
+                    let text = if clean {
+                        t!("worktree.clean")
+                    } else {
+                        t!("worktree.select_file")
+                    };
+                    crate::ui::empty_state(text.to_string(), design).into_any_element()
+                }
                 (None, None) => {
                     crate::ui::loading_state(t!("worktree.computing_diff").to_string(), design)
                         .into_any_element()

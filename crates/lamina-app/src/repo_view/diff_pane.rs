@@ -17,6 +17,10 @@ use crate::style::{self, Design};
 use crate::ui::{self, ButtonSize, split_handle};
 use crate::worktree_panel::MainMode;
 
+/// The file list's share of the details row above the diff in the
+/// side-by-side layout; the message takes the rest.
+const STACKED_FILES_SHARE: f32 = 0.5;
+
 impl RepoView {
     pub(super) fn diff_pane(&self, design: &Design, cx: &mut App) -> AnyElement {
         // Blame replaces the whole pane: it needs the width the details column
@@ -38,7 +42,9 @@ impl RepoView {
         };
 
         // The column keeps its share of the area as the window changes; the
-        // splitter only rewrites the share.
+        // splitter only rewrites the share. Stacked, it sits above the diff
+        // and the share is of the height.
+        let stacked = self.details_stacked(cx);
         let mut left = div()
             .relative()
             .flex()
@@ -46,62 +52,140 @@ impl RepoView {
             .flex_none()
             .min_h_0()
             .min_w_0()
-            .border_r_1()
             .border_color(design.border)
             .bg(design.panel);
-        left = match self.details_column_width(cx) {
-            Some(width) => left.w(px(width)),
-            // Nothing has been laid out yet: the basis is the same share, so
-            // the first frame uses the same proportions as the measured ones.
-            None => left.flex_basis(relative(super::split::files_fraction(cx))),
+        left = if stacked {
+            let left = left.w_full().border_b_1();
+            match self.details_column_height(cx) {
+                Some(height) => left.h(px(height)),
+                None => left.flex_basis(relative(super::split::details_height_fraction(cx))),
+            }
+        } else {
+            let left = left.border_r_1();
+            match self.details_column_width(cx) {
+                Some(width) => left.w(px(width)),
+                // Nothing has been laid out yet: the basis is the same share, so
+                // the first frame uses the same proportions as the measured ones.
+                None => left.flex_basis(relative(super::split::files_fraction(cx))),
+            }
         };
-        left = if self.mode == MainMode::Reflog {
+        let files = |this: &Self, cx: &mut App| {
+            vec![
+                this.files_summary(design, cx).into_any_element(),
+                this.file_list(design, cx).into_any_element(),
+            ]
+        };
+        let (head, files) = if self.mode == MainMode::Reflog {
             // The reflog row is the commit on screen: the history selection is
             // left where it was, so its details must not stand in.
-            left.child(self.reflog_details(design))
-                .child(self.files_summary(design, cx))
-                .child(self.file_list(design, cx))
+            (
+                self.reflog_details(design).into_any_element(),
+                files(self, cx),
+            )
         } else if self.uncommitted_selected {
-            left.child(self.uncommitted_details_column(design))
+            (
+                self.uncommitted_details_column(design).into_any_element(),
+                Vec::new(),
+            )
         } else if self.selection.is_multi() {
-            let mut summary = left.child(self.commit_selection_summary(design));
             // Until the range's file list arrives there is nothing to show;
             // the diff side says what it is waiting for.
-            if self.files.is_some() {
-                summary = summary
-                    .child(self.files_summary(design, cx))
-                    .child(self.file_list(design, cx));
-            }
-            summary
+            (
+                self.commit_selection_summary(design).into_any_element(),
+                if self.files.is_some() {
+                    files(self, cx)
+                } else {
+                    Vec::new()
+                },
+            )
         } else {
             let source = self.source();
             let commit = self
                 .selected
                 .and_then(|index| source.as_ref().and_then(|source| source.commit(index)));
-            left.child(self.commit_details(commit, design))
-                .child(self.files_summary(design, cx))
-                .child(self.file_list(design, cx))
+            (
+                self.commit_details(commit, design).into_any_element(),
+                files(self, cx),
+            )
+        };
+        left = if stacked && !files.is_empty() {
+            // Above the diff the column is wide and short: the message and
+            // the files sit side by side, so a long message cannot push the
+            // files out of sight.
+            left.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .border_r_1()
+                            .border_color(design.border)
+                            .child(head),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(relative(STACKED_FILES_SHARE))
+                            .min_w_0()
+                            .min_h_0()
+                            .children(files),
+                    ),
+            )
+        } else {
+            left.child(head).children(files)
         };
 
         let drag_entity = self.entity();
         let reset_entity = drag_entity.clone();
-        let extent = self.splits.details.clone();
-        left = left.child(split_handle(
-            "details-split-handle",
-            Axis::Horizontal,
-            move |event, _window, cx| {
-                let Some(area) = extent.get() else {
-                    return;
-                };
-                let fraction = area.fraction_at(event.event.position.x);
-                drag_entity.update(cx, |this, cx| {
-                    this.set_files_fraction(fraction, area.size(), cx);
-                });
-            },
-            move |_event, _window, cx| {
-                reset_entity.update(cx, |this, cx| this.reset_files_fraction(cx));
-            },
-        ));
+        left = left.child(if stacked {
+            let extent = self.splits.details_stack.clone();
+            split_handle(
+                "details-stack-split-handle",
+                Axis::Vertical,
+                move |event, _window, cx| {
+                    let Some(area) = extent.get() else {
+                        return;
+                    };
+                    let fraction = area.fraction_at(event.event.position.y);
+                    drag_entity.update(cx, |this, cx| {
+                        this.set_details_height_fraction(fraction, area.size(), cx);
+                    });
+                },
+                move |_event, _window, cx| {
+                    reset_entity.update(cx, |this, cx| this.reset_details_height_fraction(cx));
+                },
+            )
+            .into_any_element()
+        } else {
+            let extent = self.splits.details.clone();
+            split_handle(
+                "details-split-handle",
+                Axis::Horizontal,
+                move |event, _window, cx| {
+                    let Some(area) = extent.get() else {
+                        return;
+                    };
+                    let fraction = area.fraction_at(event.event.position.x);
+                    drag_entity.update(cx, |this, cx| {
+                        this.set_files_fraction(fraction, area.size(), cx);
+                    });
+                },
+                move |_event, _window, cx| {
+                    reset_entity.update(cx, |this, cx| this.reset_files_fraction(cx));
+                },
+            )
+            .into_any_element()
+        });
 
         let right =
             div()
@@ -129,7 +213,16 @@ impl RepoView {
                         .into_any_element()
                 });
 
-        let measured_cell = self.splits.details.clone();
+        let measured_cell = if stacked {
+            self.splits.details_stack.clone()
+        } else {
+            self.splits.details.clone()
+        };
+        let axis = if stacked {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
         let measured_height = self.details_height.clone();
         div()
             .flex()
@@ -147,15 +240,16 @@ impl RepoView {
             .child(
                 div()
                     .flex()
+                    .when(stacked, |row| row.flex_col())
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .on_children_prepainted(move |bounds: Vec<gpui::Bounds<gpui::Pixels>>, _, _| {
-                        if let Some(area) = super::split::measure(&bounds, Axis::Horizontal) {
+                        if let Some(area) = super::split::measure(&bounds, axis) {
                             measured_cell.set(Some(area));
                         }
-                        // The first child is the details column, which fills this
-                        // row's height.
+                        // The first child is the details column; its height
+                        // bounds how far the commit message may expand.
                         if let Some(details) = bounds.first() {
                             measured_height.set(Some(f32::from(details.size.height)));
                         }

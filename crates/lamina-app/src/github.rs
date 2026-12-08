@@ -23,6 +23,7 @@ use lamina_core::tools::GitHubRemote;
 use crate::repo_view::RepoView;
 use crate::settings::Settings;
 use crate::tools::Tooling;
+use crate::ui::MenuIcon;
 
 /// The two branch-menu entries GitHub integration adds, plus the pull-request
 /// entries that need the branch's own pull request.
@@ -105,11 +106,11 @@ pub(crate) fn branch_items(
     let open_pr = pull_request.as_ref().map(|pull_request| {
         let url = pull_request.url.clone();
         let label = t!("github.open_pull_request", number = pull_request.number).to_string();
-        PopupMenuItem::new(label).on_click(
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+        PopupMenuItem::new(label)
+            .icon(MenuIcon::OpenExternal)
+            .on_click(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                 cx.open_with_system(std::path::Path::new(&url));
-            },
-        )
+            })
     });
     Some(BranchItems {
         open: open_item(remote.tree_url(branch)),
@@ -212,11 +213,11 @@ pub(crate) fn with_create_pr(
 }
 
 fn open_item(url: String) -> PopupMenuItem {
-    PopupMenuItem::new(t!("github.open_on_github").to_string()).on_click(
-        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+    PopupMenuItem::new(t!("github.open_on_github").to_string())
+        .icon(MenuIcon::OpenExternal)
+        .on_click(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             cx.open_with_system(std::path::Path::new(&url));
-        },
-    )
+        })
 }
 
 fn create_pr_item(entity: &Entity<RepoView>, branch: &str, cx: &App) -> PopupMenuItem {
@@ -225,7 +226,9 @@ fn create_pr_item(entity: &Entity<RepoView>, branch: &str, cx: &App) -> PopupMen
         Some(reason) => t!("github.create_pr_blocked", reason = reason).to_string(),
         None => t!("github.create_pr").to_string().to_owned(),
     };
-    let mut item = PopupMenuItem::new(label).disabled(blocked.is_some());
+    let mut item = PopupMenuItem::new(label)
+        .icon(MenuIcon::PullRequest)
+        .disabled(blocked.is_some());
     if blocked.is_some() {
         return item;
     }
@@ -257,7 +260,9 @@ fn checkout_pr_item(entity: &Entity<RepoView>, remote: &GitHubRemote, cx: &App) 
         Some(reason) => t!("github.checkout_pr_blocked", reason = reason).to_string(),
         None => t!("github.checkout_pr").to_string().to_owned(),
     };
-    let mut item = PopupMenuItem::new(label).disabled(blocked.is_some());
+    let mut item = PopupMenuItem::new(label)
+        .icon(MenuIcon::Checkout)
+        .disabled(blocked.is_some());
     if blocked.is_some() {
         return item;
     }

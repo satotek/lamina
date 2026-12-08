@@ -127,7 +127,7 @@ impl Render for DraggedRow {
             .rounded(design.px(6.0))
             .border_1()
             .border_color(design.accent)
-            .bg(design.panel)
+            .bg(design.raised())
             .text_color(design.text)
             .text_size(px(design.small()))
             .child(self.label.clone())

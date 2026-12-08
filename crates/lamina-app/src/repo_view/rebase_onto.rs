@@ -20,6 +20,7 @@ use super::RepoView;
 use super::history_ops::{MenuState, PendingSelection, blocked_label, head_target};
 use crate::data::short_oid;
 use crate::ui;
+use crate::ui::MenuIcon;
 
 /// What one rebase menu entry offers before the user confirms it.
 pub(crate) struct RebaseTarget {
@@ -98,7 +99,9 @@ pub(crate) fn rebase_menu_item(
         None => t!("history_ops.menu.rebase_here", branch = branch),
     };
     let label = blocked_label(text.to_string(), target.blocked.as_deref(), shared);
-    let mut item = PopupMenuItem::new(label).disabled(target.blocked.is_some());
+    let mut item = PopupMenuItem::new(label)
+        .icon(MenuIcon::Rebase)
+        .disabled(target.blocked.is_some());
     if target.blocked.is_none() {
         let onto = target.onto;
         let onto_label = target.onto_label.clone();

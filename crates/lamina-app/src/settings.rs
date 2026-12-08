@@ -306,6 +306,26 @@ pub const DEFAULT_HISTORY_LIST_FRACTION: f32 = 0.55;
 /// Fraction of the details area's width the file list column takes by default.
 pub const DEFAULT_HISTORY_FILES_FRACTION: f32 = 0.28;
 
+/// The share of the History view's width the commit list takes when the
+/// details sit beside it.
+pub const DEFAULT_HISTORY_LIST_WIDTH_FRACTION: f32 = 0.42;
+/// The share of the details' height the commit details and file list take
+/// above the diff when the details sit beside the commit list.
+pub const DEFAULT_HISTORY_DETAILS_HEIGHT_FRACTION: f32 = 0.4;
+
+/// Where the History view puts the details relative to the commit list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryLayout {
+    /// The commit list above, the details below with the files beside the
+    /// diff: every column of the list fits, the diff gets the full width.
+    #[default]
+    Stacked,
+    /// The commit list on the left, the details on the right with the files
+    /// above the diff: on a wide screen the diff gets the full height.
+    SideBySide,
+}
+
 /// The History view's draggable layout.
 ///
 /// The fractions are the user's intent, not the pixels that happen to be on
@@ -322,6 +342,14 @@ pub struct LayoutSettings {
     pub history_list_fraction: f32,
     /// Share of the details area's width taken by the file list column.
     pub history_files_fraction: f32,
+    pub history_layout: HistoryLayout,
+    /// Share of the history area's width taken by the commit list, in the
+    /// side-by-side layout. Kept apart from the stacked height so switching
+    /// back and forth leaves each boundary where it was dragged.
+    pub history_list_width_fraction: f32,
+    /// Share of the details' height taken by the commit details and file list
+    /// above the diff, in the side-by-side layout.
+    pub history_details_height_fraction: f32,
     /// Whether the details area fills the history view and the commit list
     /// collapses to a one-row strip.
     pub history_details_maximized: bool,
@@ -335,6 +363,9 @@ impl Default for LayoutSettings {
         Self {
             history_list_fraction: DEFAULT_HISTORY_LIST_FRACTION,
             history_files_fraction: DEFAULT_HISTORY_FILES_FRACTION,
+            history_layout: HistoryLayout::Stacked,
+            history_list_width_fraction: DEFAULT_HISTORY_LIST_WIDTH_FRACTION,
+            history_details_height_fraction: DEFAULT_HISTORY_DETAILS_HEIGHT_FRACTION,
             history_details_maximized: false,
             sidebar_collapsed: false,
         }

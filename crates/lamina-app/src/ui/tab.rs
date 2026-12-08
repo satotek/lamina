@@ -45,7 +45,7 @@ impl Render for DraggedTab {
             .px_3()
             .py_1()
             .rounded(design.px(6.0))
-            .bg(design.panel)
+            .bg(design.raised())
             .border_1()
             .border_color(design.accent)
             .text_size(px(design.small() + design.scale(0.5)))

@@ -1,7 +1,10 @@
 //! The resizable layout of the History view.
 //!
 //! The history area stacks the commit list above the details area, and the
-//! details area puts the file list beside the diff. Both boundaries are
+//! details area puts the file list beside the diff. The side-by-side layout
+//! turns both: the commit list sits left of the details, and the details put
+//! the file list above the diff, so a wide screen gives the diff its height.
+//! Each layout keeps its own fractions. Every boundary is
 //! draggable, both remember their share as a fraction rather than a pixel size,
 //! and both go back to the default split on a double click.
 //!
@@ -28,7 +31,9 @@ use super::RepoView;
 use super::commit_list::COMMIT_HEADER_HEIGHT;
 use crate::graph_canvas;
 use crate::settings::{
-    DEFAULT_HISTORY_FILES_FRACTION, DEFAULT_HISTORY_LIST_FRACTION, Settings, update,
+    DEFAULT_HISTORY_DETAILS_HEIGHT_FRACTION, DEFAULT_HISTORY_FILES_FRACTION,
+    DEFAULT_HISTORY_LIST_FRACTION, DEFAULT_HISTORY_LIST_WIDTH_FRACTION, HistoryLayout, Settings,
+    update,
 };
 use crate::style::Design;
 use crate::ui::{self, ButtonSize, SplitExtent, split_handle};
@@ -42,6 +47,14 @@ const DETAILS_MIN_HEIGHT: f32 = 160.0;
 /// squeezed narrower than a hunk header.
 const FILES_MIN_WIDTH: f32 = 200.0;
 const DIFF_MIN_WIDTH: f32 = 240.0;
+/// Side by side, the list keeps the graph and a readable summary, and the
+/// details keep a diff wide enough for a line of code.
+const LIST_MIN_WIDTH: f32 = 320.0;
+const DETAILS_MIN_WIDTH: f32 = 420.0;
+/// Side by side, the details column above the diff keeps its header and a
+/// few files; the diff below keeps a few lines.
+const DETAILS_COLUMN_MIN_HEIGHT: f32 = 140.0;
+const DIFF_MIN_HEIGHT: f32 = 160.0;
 
 /// Height of the one-row commit strip shown while the details are maximized.
 const STRIP_HEIGHT: f32 = 32.0;
@@ -57,6 +70,11 @@ pub(crate) struct SplitExtents {
     history: Rc<Cell<Option<SplitExtent>>>,
     /// The file column and diff, measured horizontally.
     pub(super) details: Rc<Cell<Option<SplitExtent>>>,
+    /// The commit list and details side by side, measured horizontally.
+    history_side: Rc<Cell<Option<SplitExtent>>>,
+    /// The details column above the diff, measured vertically. Kept apart
+    /// from `details`, which the compare view also sizes its columns from.
+    pub(super) details_stack: Rc<Cell<Option<SplitExtent>>>,
 }
 
 /// The span the first and last child of a split cover on `axis`.
@@ -76,9 +94,38 @@ pub(super) fn files_fraction(cx: &App) -> f32 {
     Settings::get(cx).layout.history_files_fraction
 }
 
+fn list_width_fraction(cx: &App) -> f32 {
+    Settings::get(cx).layout.history_list_width_fraction
+}
+
+pub(super) fn details_height_fraction(cx: &App) -> f32 {
+    Settings::get(cx).layout.history_details_height_fraction
+}
+
+fn side_by_side(cx: &App) -> bool {
+    Settings::get(cx).layout.history_layout == HistoryLayout::SideBySide
+}
+
 impl RepoView {
     pub(crate) fn details_maximized(&self, cx: &App) -> bool {
         Settings::get(cx).layout.history_details_maximized
+    }
+
+    /// Whether the details put the file list above the diff. Maximized
+    /// details fill the whole width, where the files fit beside the diff.
+    pub(super) fn details_stacked(&self, cx: &App) -> bool {
+        side_by_side(cx) && !self.details_maximized(cx)
+    }
+
+    /// Switches between the commit list above the details and beside them.
+    pub(crate) fn toggle_history_layout(&mut self, cx: &mut Context<Self>) {
+        update(cx, |settings| {
+            settings.layout.history_layout = match settings.layout.history_layout {
+                HistoryLayout::Stacked => HistoryLayout::SideBySide,
+                HistoryLayout::SideBySide => HistoryLayout::Stacked,
+            };
+        });
+        cx.notify();
     }
 
     /// The History area: the commit list above the details, unless the details
@@ -92,6 +139,9 @@ impl RepoView {
     ) -> AnyElement {
         if self.details_maximized(cx) {
             return self.maximized_history(entity, design, cx);
+        }
+        if side_by_side(cx) {
+            return self.side_by_side_history(entity, design, width, cx);
         }
 
         let fraction = commit_list_fraction(cx);
@@ -148,6 +198,84 @@ impl RepoView {
             .min_w_0()
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, _| {
                 if let Some(area) = measure(&bounds, Axis::Vertical) {
+                    measured_cell.set(Some(area));
+                }
+            })
+            .child(list_pane)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(self.diff_pane(design, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The commit list left of the details.
+    fn side_by_side_history(
+        &self,
+        entity: Entity<Self>,
+        design: &Design,
+        width: f32,
+        cx: &mut App,
+    ) -> AnyElement {
+        let fraction = list_width_fraction(cx);
+        let measured = self.splits.history_side.get();
+        let list_min_width = design.scale(LIST_MIN_WIDTH);
+        let details_min_width = design.scale(DETAILS_MIN_WIDTH);
+        let list_width = match measured {
+            Some(area) => {
+                ui::split_pixels(fraction, area.size(), list_min_width, details_min_width)
+            }
+            None => width * fraction,
+        };
+        let mut list_pane = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .flex_none()
+            .border_r_1()
+            .border_color(design.border)
+            .child(self.commit_pane(entity.clone(), design, list_width, cx));
+        list_pane = match measured {
+            Some(_) => list_pane.w(px(list_width)),
+            None => list_pane.flex_basis(relative(fraction)),
+        };
+
+        let drag_entity = entity.clone();
+        let extent = self.splits.history_side.clone();
+        let reset_entity = entity;
+        list_pane = list_pane.child(split_handle(
+            "history-side-split-handle",
+            Axis::Horizontal,
+            move |event, _window, cx| {
+                let Some(area) = extent.get() else {
+                    return;
+                };
+                let fraction = area.fraction_at(event.event.position.x);
+                drag_entity.update(cx, |this, cx| {
+                    this.set_list_width_fraction(fraction, area.size(), cx);
+                });
+            },
+            move |_event, _window, cx| {
+                reset_entity.update(cx, |this, cx| this.reset_list_width_fraction(cx));
+            },
+        ));
+
+        let measured_cell = self.splits.history_side.clone();
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, _| {
+                if let Some(area) = measure(&bounds, Axis::Horizontal) {
                     measured_cell.set(Some(area));
                 }
             })
@@ -309,6 +437,80 @@ impl RepoView {
         cx.notify();
     }
 
+    fn set_list_width_fraction(&mut self, fraction: f32, total: f32, cx: &mut Context<Self>) {
+        let zoom = Settings::get(cx).appearance.zoom();
+        let fraction = ui::clamp_fraction(
+            fraction,
+            total,
+            LIST_MIN_WIDTH * zoom,
+            DETAILS_MIN_WIDTH * zoom,
+        );
+        if list_width_fraction(cx) == fraction {
+            return;
+        }
+        update(cx, |settings| {
+            settings.layout.history_list_width_fraction = fraction;
+        });
+        cx.notify();
+    }
+
+    fn reset_list_width_fraction(&mut self, cx: &mut Context<Self>) {
+        if list_width_fraction(cx) == DEFAULT_HISTORY_LIST_WIDTH_FRACTION {
+            return;
+        }
+        update(cx, |settings| {
+            settings.layout.history_list_width_fraction = DEFAULT_HISTORY_LIST_WIDTH_FRACTION;
+        });
+        cx.notify();
+    }
+
+    /// Stores a new share for the details column above the diff, clamped so
+    /// the diff keeps a few lines.
+    pub(super) fn set_details_height_fraction(
+        &mut self,
+        fraction: f32,
+        total: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let zoom = Settings::get(cx).appearance.zoom();
+        let fraction = ui::clamp_fraction(
+            fraction,
+            total,
+            DETAILS_COLUMN_MIN_HEIGHT * zoom,
+            DIFF_MIN_HEIGHT * zoom,
+        );
+        if details_height_fraction(cx) == fraction {
+            return;
+        }
+        update(cx, |settings| {
+            settings.layout.history_details_height_fraction = fraction;
+        });
+        cx.notify();
+    }
+
+    pub(super) fn reset_details_height_fraction(&mut self, cx: &mut Context<Self>) {
+        if details_height_fraction(cx) == DEFAULT_HISTORY_DETAILS_HEIGHT_FRACTION {
+            return;
+        }
+        update(cx, |settings| {
+            settings.layout.history_details_height_fraction =
+                DEFAULT_HISTORY_DETAILS_HEIGHT_FRACTION;
+        });
+        cx.notify();
+    }
+
+    /// The details column's height in pixels above the diff, once measured.
+    pub(super) fn details_column_height(&self, cx: &App) -> Option<f32> {
+        let area = self.splits.details_stack.get()?;
+        let zoom = Settings::get(cx).appearance.zoom();
+        Some(ui::split_pixels(
+            details_height_fraction(cx),
+            area.size(),
+            DETAILS_COLUMN_MIN_HEIGHT * zoom,
+            DIFF_MIN_HEIGHT * zoom,
+        ))
+    }
+
     /// Stores a new file column share, clamped so the diff keeps its width.
     pub(super) fn set_files_fraction(&mut self, fraction: f32, total: f32, cx: &mut Context<Self>) {
         let zoom = Settings::get(cx).appearance.zoom();
@@ -353,7 +555,7 @@ impl RepoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::{ToggleDetailsMaximized, bind};
+    use crate::actions::{ToggleDetailsMaximized, ToggleHistoryLayout, bind};
     use crate::repo_view::Launch;
     use crate::settings::Settings;
     use gpui::{QuitMode, TestAppContext, VisualTestContext};
@@ -446,5 +648,45 @@ mod tests {
             !view.read_with(&cx, |view, cx| view.details_maximized(cx)),
             "the same action restores the split"
         );
+    }
+
+    /// The layout action moves the details beside the list and back, both
+    /// layouts draw, and the files sit above the diff only while the details
+    /// share the width with the list.
+    #[gpui::test]
+    fn the_layout_action_puts_the_details_beside_the_list(cx: &mut TestAppContext) {
+        cx.update(prepare);
+        let window = cx.add_window(|window, cx| RepoView::new(Launch::fake(40), window, cx));
+        let view = window.root(cx).expect("the window's root view");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| view.update(cx, |view, cx| view.select(Some(3), cx)));
+
+        cx.dispatch_action(ToggleHistoryLayout);
+        assert_eq!(
+            cx.update(|_, cx| Settings::get(cx).layout.history_layout),
+            HistoryLayout::SideBySide
+        );
+        assert!(view.read_with(&cx, |view, cx| view.details_stacked(cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.read_with(&cx, |view, _| view.splits.details_stack.get().is_some()),
+            "the stacked details measure their own boundary"
+        );
+
+        cx.dispatch_action(ToggleDetailsMaximized);
+        assert!(
+            !view.read_with(&cx, |view, cx| view.details_stacked(cx)),
+            "maximized details have the width for the files beside the diff"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.dispatch_action(ToggleDetailsMaximized);
+
+        cx.dispatch_action(ToggleHistoryLayout);
+        assert_eq!(
+            cx.update(|_, cx| Settings::get(cx).layout.history_layout),
+            HistoryLayout::Stacked
+        );
+        assert!(!view.read_with(&cx, |view, cx| view.details_stacked(cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }

@@ -19,6 +19,7 @@ use super::{PendingKind, Selection, Side, WorktreePanel};
 use crate::repo_view::RepoView;
 use crate::scrollbar::WithScrollbar as _;
 use crate::style::{self, Design};
+use crate::ui::MenuIcon;
 
 const LIST_WIDTH: f32 = 300.0;
 /// Height of one file row, matching the commit list and the design.
@@ -303,31 +304,33 @@ fn file_row(
             let editor_entity = menu_entity.clone();
             let editor_path = menu_path.clone();
             let mut menu = menu.item(
-                PopupMenuItem::new(t!("history.open_in_editor").to_string()).on_click(
-                    move |_, _window, cx| {
+                PopupMenuItem::new(t!("history.open_in_editor").to_string())
+                    .icon(MenuIcon::Editor)
+                    .on_click(move |_, _window, cx| {
                         let path = editor_path.clone();
                         editor_entity
                             .update(cx, |this, cx| this.open_file_in_editor(&path, None, cx));
-                    },
-                ),
+                    }),
             );
 
             if !menu_lfs_tracked {
                 let track_entity = menu_entity.clone();
                 let track_path = menu_path.clone();
-                menu = menu.item(PopupMenuItem::new(t!("lfs.track").to_string()).on_click(
-                    move |_, window, cx| {
-                        let path = track_path.clone();
-                        track_entity.update(cx, |this, cx| {
-                            this.run_operation(
-                                Operation::LfsTrack { path },
-                                t!("lfs.track").to_string(),
-                                window,
-                                cx,
-                            );
-                        });
-                    },
-                ));
+                menu = menu.item(
+                    PopupMenuItem::new(t!("lfs.track").to_string())
+                        .icon(MenuIcon::Lfs)
+                        .on_click(move |_, window, cx| {
+                            let path = track_path.clone();
+                            track_entity.update(cx, |this, cx| {
+                                this.run_operation(
+                                    Operation::LfsTrack { path },
+                                    t!("lfs.track").to_string(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
             }
             if locking_available {
                 match menu_locks.get(&menu_path) {
@@ -339,36 +342,40 @@ fn file_row(
                             None => t!("lfs.unlock").to_string(),
                         };
                         menu =
-                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                let path = unlock_path.clone();
-                                unlock_entity.update(cx, |this, cx| {
-                                    let label = t!("lfs.op_unlock", path = path).to_string();
-                                    this.run_operation(
-                                        Operation::LfsUnlock { path },
-                                        label,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }));
+                            menu.item(PopupMenuItem::new(label).icon(MenuIcon::Unlock).on_click(
+                                move |_, window, cx| {
+                                    let path = unlock_path.clone();
+                                    unlock_entity.update(cx, |this, cx| {
+                                        let label = t!("lfs.op_unlock", path = path).to_string();
+                                        this.run_operation(
+                                            Operation::LfsUnlock { path },
+                                            label,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ));
                     }
                     None => {
                         let lock_entity = menu_entity.clone();
                         let lock_path = menu_path.clone();
-                        menu = menu.item(PopupMenuItem::new(t!("lfs.lock").to_string()).on_click(
-                            move |_, window, cx| {
-                                let path = lock_path.clone();
-                                lock_entity.update(cx, |this, cx| {
-                                    let label = t!("lfs.op_lock", path = path).to_string();
-                                    this.run_operation(
-                                        Operation::LfsLock { path },
-                                        label,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            },
-                        ));
+                        menu = menu.item(
+                            PopupMenuItem::new(t!("lfs.lock").to_string())
+                                .icon(MenuIcon::Lock)
+                                .on_click(move |_, window, cx| {
+                                    let path = lock_path.clone();
+                                    lock_entity.update(cx, |this, cx| {
+                                        let label = t!("lfs.op_lock", path = path).to_string();
+                                        this.run_operation(
+                                            Operation::LfsLock { path },
+                                            label,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        );
                     }
                 }
             }
@@ -385,9 +392,11 @@ fn file_row(
                     } else {
                         t!("common.stage").to_string()
                     };
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
-                        stage_entity.update(cx, |this, cx| this.stage_selected(cx));
-                    }));
+                    menu = menu.item(PopupMenuItem::new(label).icon(MenuIcon::Stage).on_click(
+                        move |_, _window, cx| {
+                            stage_entity.update(cx, |this, cx| this.stage_selected(cx));
+                        },
+                    ));
 
                     let discard_entity = menu_entity.clone();
                     let label = match count {
@@ -399,17 +408,20 @@ fn file_row(
                         )
                         .to_string(),
                     };
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        discard_entity
-                            .update(cx, |this, cx| this.discard_unstaged_selection(window, cx));
-                    }));
+                    menu = menu.item(PopupMenuItem::new(label).icon(MenuIcon::Discard).on_click(
+                        move |_, window, cx| {
+                            discard_entity
+                                .update(cx, |this, cx| this.discard_unstaged_selection(window, cx));
+                        },
+                    ));
 
                     // Ignoring writes a plain `.gitignore` line, so it is only
                     // offered for a path git does not track yet.
                     if untracked {
                         let patterns = ignore::patterns(&menu_path);
                         let ignore_entity = menu_entity.clone();
-                        menu = menu.submenu(
+                        menu = menu.submenu_with_icon(
+                            Some(MenuIcon::Ignore.into()),
                             t!("worktree.ignore").to_string(),
                             window,
                             cx,
@@ -435,11 +447,11 @@ fn file_row(
 
                         let edit_entity = menu_entity.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(t!("worktree.ignore.edit").to_string()).on_click(
-                                move |_, _window, cx| {
+                            PopupMenuItem::new(t!("worktree.ignore.edit").to_string())
+                                .icon(MenuIcon::Edit)
+                                .on_click(move |_, _window, cx| {
                                     edit_entity.update(cx, |this, cx| this.edit_gitignore(cx));
-                                },
-                            ),
+                                }),
                         );
                     }
                 }
@@ -454,21 +466,23 @@ fn file_row(
                     } else {
                         t!("common.unstage").to_string()
                     };
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
-                        unstage_entity.update(cx, |this, cx| this.unstage_selected(cx));
-                    }));
+                    menu = menu.item(PopupMenuItem::new(label).icon(MenuIcon::Unstage).on_click(
+                        move |_, _window, cx| {
+                            unstage_entity.update(cx, |this, cx| this.unstage_selected(cx));
+                        },
+                    ));
 
                     // Staged discard drops both the index and the worktree at
                     // these paths, so it is offered separately from unstage.
                     let discard_entity = menu_entity.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(t!("worktree.discard_changes").to_string()).on_click(
-                            move |_, window, cx| {
+                        PopupMenuItem::new(t!("worktree.discard_changes").to_string())
+                            .icon(MenuIcon::Discard)
+                            .on_click(move |_, window, cx| {
                                 discard_entity.update(cx, |this, cx| {
                                     this.discard_staged_selection(window, cx)
                                 });
-                            },
-                        ),
+                            }),
                     );
                 }
                 // The conflict section has no context menu; its actions live in

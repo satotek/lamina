@@ -26,6 +26,7 @@ use crate::data::Source;
 use crate::scrollbar::WithScrollbar as _;
 use crate::settings::{self, FileListMode, Settings};
 use crate::style::{self, Design};
+use crate::ui::MenuIcon;
 use crate::ui::file_tree::{self, TreeRow};
 
 /// The commit-wide added/removed counts the details pane is waiting for.
@@ -1105,6 +1106,7 @@ impl RepoView {
                                 };
                                 let mut menu = menu.item(
                                     PopupMenuItem::new(editor_label)
+                                        .icon(MenuIcon::Editor)
                                         .disabled(!present)
                                         .on_click(
                                             move |_: &ClickEvent,
@@ -1124,6 +1126,7 @@ impl RepoView {
                                         t!("history.show_file_history").to_string(),
                                         None::<&str>,
                                     ))
+                                    .icon(MenuIcon::History)
                                     .on_click(
                                         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                                             let path = path.clone();
@@ -1140,7 +1143,7 @@ impl RepoView {
                                         PopupMenuItem::new(crate::ui::menu_label(
                                             t!("history.blame_at_commit").to_string(),
                                             None::<&str>,
-                                        ))
+                                        )).icon(MenuIcon::Blame)
                                         .on_click(
                                             move |_: &ClickEvent,
                                                   window: &mut Window,

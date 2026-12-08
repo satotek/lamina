@@ -25,7 +25,7 @@ use crate::actions::{
     GoToParent, GoToSecondParent, NavigateBack, NavigateForward, OpenInEditor, OpenTerminalHere,
     RedoLastAction, RefreshWorkingTree, SelectFirst, SelectLast, SelectNext, SelectPageDown,
     SelectPageUp, SelectPrevious, StashChanges, SwitchBranch, ToggleDetailsMaximized,
-    ToggleFrameStats, ToggleSidebar, ToggleWholeFile, UndoLastAction,
+    ToggleFrameStats, ToggleHistoryLayout, ToggleSidebar, ToggleWholeFile, UndoLastAction,
 };
 use crate::branches::CreateBranchFromHead;
 use crate::commands::RunCustomCommand;
@@ -99,6 +99,9 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &ToggleDetailsMaximized, _, cx| {
                 this.toggle_details_maximized(cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleHistoryLayout, _, cx| this.toggle_history_layout(cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleWholeFile, _, cx| this.toggle_whole_file(cx)))
             .on_action(cx.listener(|this, _: &CloseCompare, window, cx| {
                 if this.range_diff.is_some() {
@@ -422,7 +425,7 @@ impl RepoView {
             .gap_1()
             .p_2()
             .rounded_md()
-            .bg(design.panel)
+            .bg(design.raised())
             .border_1()
             .border_color(design.border)
             .text_size(design.px(11.0))

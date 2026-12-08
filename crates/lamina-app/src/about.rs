@@ -21,11 +21,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, actions, div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, px,
 };
 use gpui_component::switch::Switch;
+use gpui_component::text::{TextView, TextViewState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -76,6 +77,9 @@ pub fn bind(cx: &mut App) {
 pub(crate) struct AboutView {
     page: Page,
     notices: Notices,
+    /// The parsed notices, held here so the scrolling view keeps its
+    /// layout and position across frames; built once when they load.
+    notices_document: Option<Entity<TextViewState>>,
     git_version: Option<String>,
     copied: bool,
     _subscriptions: Vec<Subscription>,
@@ -112,7 +116,7 @@ impl License {
 
 enum Notices {
     Loading,
-    Found(String),
+    Found(SharedString),
     Missing,
 }
 
@@ -148,7 +152,7 @@ impl AboutView {
             let notices = executable
                 .as_deref()
                 .and_then(|executable| locate_notices(current_platform(), executable))
-                .map_or(Notices::Missing, Notices::Found);
+                .map_or(Notices::Missing, |text| Notices::Found(text.into()));
             (git_version, notices)
         });
         cx.spawn(async move |this, cx| {
@@ -156,6 +160,11 @@ impl AboutView {
             let _ = this.update(cx, |this, cx| {
                 if git_version.is_some() {
                     this.git_version = git_version;
+                }
+                if let Notices::Found(text) = &notices {
+                    let text = text.clone();
+                    this.notices_document =
+                        Some(cx.new(|cx| TextViewState::markdown(text.as_str(), cx)));
                 }
                 this.notices = notices;
                 cx.notify();
@@ -166,6 +175,7 @@ impl AboutView {
         Self {
             page: Page::Overview,
             notices: Notices::Loading,
+            notices_document: None,
             git_version: None,
             copied: false,
             _subscriptions: subscriptions,
@@ -473,6 +483,7 @@ impl AboutView {
         cx: &mut Context<Self>,
         title: String,
         body: gpui::AnyElement,
+        scrolls_itself: bool,
     ) -> impl IntoElement {
         v_flex()
             .flex_1()
@@ -507,7 +518,12 @@ impl AboutView {
                     .id("about-document")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    // A body that scrolls itself must be given the height left over,
+                    // which an outer scroll would replace with its content height.
+                    .when(!scrolls_itself, |this| this.overflow_y_scroll())
+                    .when(scrolls_itself, |this| {
+                        this.flex().flex_col().overflow_hidden()
+                    })
                     .pt(design.px(12.0))
                     .text_size(px(design.tiny()))
                     .child(body),
@@ -520,10 +536,19 @@ impl AboutView {
                 crate::ui::loading_state(t!("about.loading_notices").to_string(), design)
                     .into_any_element()
             }
-            Notices::Found(text) => div()
-                .font_family(design.mono.clone())
-                .child(text.clone())
-                .into_any_element(),
+            // The notices are generated as Markdown (`about.hbs`), so they are
+            // rendered as a document rather than shown as source.
+            // The file runs to about a megabyte, so the view scrolls itself: only
+            // the blocks in sight are laid out, where the page's own scroll would
+            // lay out every table row on each frame.
+            Notices::Found(_) => match &self.notices_document {
+                Some(document) => TextView::new(document)
+                    .scrollable(true)
+                    .selectable(true)
+                    .on_link_click(|url, _, _, cx| cx.open_url(url))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
             Notices::Missing => v_flex()
                 .gap(design.px(12.0))
                 .text_color(design.text)
@@ -539,7 +564,14 @@ impl AboutView {
                 )
                 .into_any_element(),
         };
-        self.document_page(design, cx, t!("about.third_party").to_string(), body)
+        let scrolls_itself = matches!(self.notices, Notices::Found(_));
+        self.document_page(
+            design,
+            cx,
+            t!("about.third_party").to_string(),
+            body,
+            scrolls_itself,
+        )
     }
 }
 
@@ -547,7 +579,15 @@ impl Render for AboutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let design = Design::new(cx.theme(), Settings::get(cx));
         let page = match self.page {
-            Page::Overview => self.overview(&design, window, cx).into_any_element(),
+            // The settings dialog leaves scrolling to this page, so the overview
+            // scrolls for itself when a short window cannot show all of it.
+            Page::Overview => div()
+                .id("about-overview")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(self.overview(&design, window, cx))
+                .into_any_element(),
             Page::License(license) => self
                 .document_page(
                     &design,
@@ -557,6 +597,7 @@ impl Render for AboutView {
                         .font_family(design.mono.clone())
                         .child(license.text())
                         .into_any_element(),
+                    false,
                 )
                 .into_any_element(),
             Page::Notices => self.notices_page(&design, cx).into_any_element(),

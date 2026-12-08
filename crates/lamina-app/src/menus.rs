@@ -158,6 +158,7 @@ pub static PLACEMENTS: &[Placement] = &[
     // Built only with the `terminal` feature; the item goes away with it.
     optional("ToggleTerminal", MenuKind::View, 1),
     item("ToggleDetailsMaximized", MenuKind::View, 2),
+    item("ToggleHistoryLayout", MenuKind::View, 2),
     item("ZoomIn", MenuKind::View, 3),
     item("ZoomOut", MenuKind::View, 3),
     item("ResetZoom", MenuKind::View, 3),

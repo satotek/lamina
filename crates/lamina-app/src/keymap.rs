@@ -174,8 +174,8 @@ use crate::actions::{
     RedoLastAction, RefreshWorkingTree, ReopenClosedTab, SelectFirst, SelectLast, SelectNext,
     SelectPageDown, SelectPageUp, SelectPrevious, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
     SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, StashChanges, SwitchBranch,
-    ToggleDetailsMaximized, ToggleFrameStats, TogglePalette, ToggleSidebar, ToggleWholeFile,
-    UndoLastAction, WORKSPACE,
+    ToggleDetailsMaximized, ToggleFrameStats, ToggleHistoryLayout, TogglePalette, ToggleSidebar,
+    ToggleWholeFile, UndoLastAction, WORKSPACE,
 };
 #[cfg(feature = "terminal")]
 use crate::actions::{
@@ -262,6 +262,16 @@ pub static ACTIONS: &[ActionSpec] = &[
         ToggleDetailsMaximized,
         [binding("z", Some(REPO_VIEW_LIST))],
         30,
+        true
+    ),
+    action!(
+        "lamina::ToggleHistoryLayout",
+        "Toggle history layout",
+        Actions,
+        Some(REPO_VIEW),
+        ToggleHistoryLayout,
+        [],
+        57,
         true
     ),
     action!(
@@ -2397,7 +2407,7 @@ mod tests {
             }
         }
         // Every built-in palette entry has a registry row.
-        let expected_count = if cfg!(feature = "terminal") { 57 } else { 56 };
+        let expected_count = if cfg!(feature = "terminal") { 58 } else { 57 };
         assert_eq!(orders.len(), expected_count);
     }
 

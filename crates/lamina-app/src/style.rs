@@ -308,7 +308,52 @@ impl Design {
     pub fn danger_button(&self) -> ButtonColors {
         ButtonColors::filled(self.remove_text, self.background)
     }
+
+    /// The surface of anything that floats above the window: menus, popovers,
+    /// tooltips, notifications and drag ghosts.
+    ///
+    /// `panel` cannot serve: it is the colour of docked panes, so a menu
+    /// painted with it reads as part of the pane it opened over, and some dark
+    /// palettes make it their darkest colour, which sinks a menu instead of
+    /// lifting it. A dark theme lifts the surface part of the way toward the
+    /// field colour; a light theme already reads raised on its brightest
+    /// colour once the popup shadow sits under it.
+    pub fn raised(&self) -> Hsla {
+        if self.background.l < 0.5 {
+            self.background.blend(self.field.opacity(RAISED_LIFT))
+        } else {
+            self.background
+        }
+    }
 }
+
+impl Design {
+    /// The veil a modal dialog lays over the window behind it.
+    ///
+    /// The window cannot be blurred behind a dialog (GPUI has no backdrop
+    /// filter), so the veil does that job by contrast alone: dark enough that
+    /// the history under it stops competing with the dialog for attention,
+    /// light enough that it still says where the dialog was opened from.
+    /// Toasts are painted above the dialog layer, so they stay unveiled.
+    pub fn scrim(&self) -> Hsla {
+        let alpha = if self.background.l < 0.5 {
+            SCRIM_DARK
+        } else {
+            SCRIM_LIGHT
+        };
+        gpui::hsla(0.0, 0.0, 0.0, alpha)
+    }
+}
+
+/// A dark window needs more ink before its text stops reading through, since
+/// black over a dark surface changes its lightness by less.
+const SCRIM_DARK: f32 = 0.5;
+const SCRIM_LIGHT: f32 = 0.25;
+
+/// How far a dark theme's floating surface moves from the background toward
+/// the field colour: far enough to separate from the pane underneath, short of
+/// the field itself so a text field inside a popover still reads as a well.
+const RAISED_LIFT: f32 = 0.6;
 
 /// The colours of a filled button, one per pointer state.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -922,6 +967,31 @@ mod tests {
         assert_eq!(fallback_light.background, Design::default().background);
         let fallback_dark = design_for_theme("missing-theme", true);
         assert_eq!(fallback_dark.background, dark_design().background);
+    }
+
+    #[test]
+    fn a_floating_surface_stands_off_the_pane_it_opens_over() {
+        for entry in theme::all() {
+            let palette = &entry.palette;
+            let dark = palette.appearance == theme::ThemeAppearance::Dark;
+            let design = design_for_theme(&palette.id, dark);
+            let raised = design.raised();
+            let id = &palette.id;
+            if dark {
+                assert!(
+                    contrast_ratio(raised, design.background) > 1.1,
+                    "{id}: a menu blends into the list under it"
+                );
+                assert!(
+                    raised.l > design.background.l,
+                    "{id}: a menu sinks below the window instead of rising"
+                );
+            }
+            assert!(
+                contrast_ratio(design.text, raised) >= 4.5,
+                "{id}: menu text is unreadable"
+            );
+        }
     }
 
     #[test]

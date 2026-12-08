@@ -42,6 +42,7 @@ use crate::data::short_oid;
 use crate::settings::Settings;
 use crate::style::Design;
 use crate::ui;
+use crate::ui::MenuIcon;
 use crate::ui::menu_label;
 
 /// The history commands a commit row can offer.
@@ -1159,9 +1160,15 @@ fn branch_section(
         let current = current.clone();
         let state = state.clone();
         let entity = entity.clone();
-        menu = menu.submenu(label, window, cx, move |submenu, _, cx| {
-            branch_actions_menu(submenu, &branch, &current, state.clone(), &entity, cx)
-        });
+        menu = menu.submenu_with_icon(
+            Some(MenuIcon::Branch.into()),
+            label,
+            window,
+            cx,
+            move |submenu, _, cx| {
+                branch_actions_menu(submenu, &branch, &current, state.clone(), &entity, cx)
+            },
+        );
     }
     menu.separator()
 }
@@ -1215,40 +1222,55 @@ fn branch_actions_menu(
             }
             BranchAction::Checkout => {
                 let label = t!("history_ops.branch.checkout", branch = name).to_string();
-                PopupMenuItem::new(label).disabled(locked).on_click({
-                    let entity = entity.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |view, cx| view.checkout_branch(kind, &name, window, cx));
-                    }
-                })
+                PopupMenuItem::new(label)
+                    .icon(MenuIcon::Checkout)
+                    .disabled(locked)
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            entity.update(cx, |view, cx| {
+                                view.checkout_branch(kind, &name, window, cx)
+                            });
+                        }
+                    })
             }
             BranchAction::Merge => {
                 let label =
                     t!("history_ops.branch.merge", branch = name, current = current).to_string();
-                PopupMenuItem::new(label).disabled(locked).on_click({
-                    let entity = entity.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |view, cx| view.merge_branch(&name, window, cx));
-                    }
-                })
+                PopupMenuItem::new(label)
+                    .icon(MenuIcon::Merge)
+                    .disabled(locked)
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            entity.update(cx, |view, cx| view.merge_branch(&name, window, cx));
+                        }
+                    })
             }
             BranchAction::Rename => {
                 let label = t!("history_ops.branch.rename", branch = name).to_string();
-                PopupMenuItem::new(label).disabled(locked).on_click({
-                    let entity = entity.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |view, cx| view.rename_branch(&name, window, cx));
-                    }
-                })
+                PopupMenuItem::new(label)
+                    .icon(MenuIcon::Rename)
+                    .disabled(locked)
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            entity.update(cx, |view, cx| view.rename_branch(&name, window, cx));
+                        }
+                    })
             }
             BranchAction::Delete => {
                 let label = t!("history_ops.branch.delete", branch = name).to_string();
-                PopupMenuItem::new(label).disabled(locked).on_click({
-                    let entity = entity.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        entity.update(cx, |view, cx| view.delete_branch_here(&name, window, cx));
-                    }
-                })
+                PopupMenuItem::new(label)
+                    .icon(MenuIcon::Delete)
+                    .disabled(locked)
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            entity
+                                .update(cx, |view, cx| view.delete_branch_here(&name, window, cx));
+                        }
+                    })
             }
         };
         menu = menu.item(item);
@@ -1300,6 +1322,7 @@ fn hide_history_item(
         t!("branch.menu.hide_in_history").to_string(),
         reason,
     ))
+    .icon(MenuIcon::Hide)
     .disabled(reason.is_some())
     .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
         entity.update(cx, |view, cx| view.hide_ref_in_history(kind, &name, cx));
@@ -1318,6 +1341,7 @@ fn solo_history_item(
         t!("branch.menu.show_only").to_string(),
         reason,
     ))
+    .icon(MenuIcon::Solo)
     .disabled(reason.is_some())
     .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
         entity.update(cx, |view, cx| view.show_only_ref(kind, &name, cx));
@@ -1330,6 +1354,7 @@ fn show_all_history_item(entity: &Entity<RepoView>, reason: Option<&str>) -> Pop
         t!("branch.menu.show_all_hidden").to_string(),
         reason,
     ))
+    .icon(MenuIcon::Show)
     .disabled(reason.is_some())
     .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
         entity.update(cx, |view, cx| view.show_hidden_refs(cx));
@@ -1404,6 +1429,7 @@ pub(crate) fn commit_menu(
             checkout_blocked.as_deref(),
             shared,
         ))
+        .icon(MenuIcon::Checkout)
         .disabled(checkout_blocked.is_some())
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let short = short.clone();
@@ -1425,6 +1451,7 @@ pub(crate) fn commit_menu(
             cherry_blocked.as_deref(),
             shared,
         ))
+        .icon(MenuIcon::CherryPick)
         .disabled(cherry_blocked.is_some())
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let short = short.clone();
@@ -1439,6 +1466,7 @@ pub(crate) fn commit_menu(
             revert_blocked.as_deref(),
             shared,
         ))
+        .icon(MenuIcon::Revert)
         .disabled(revert_blocked.is_some())
         .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let short = short.clone();
@@ -1499,6 +1527,7 @@ pub(crate) fn commit_menu(
                 delete_blocked.as_deref(),
                 shared,
             ))
+            .icon(MenuIcon::Delete)
             .disabled(delete_blocked.is_some())
             .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let name = name.clone();
@@ -1549,7 +1578,8 @@ fn copy_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    menu.submenu(
+    menu.submenu_with_icon(
+        Some(MenuIcon::Copy.into()),
         t!("history_ops.menu.copy").to_string(),
         window,
         cx,
@@ -1590,7 +1620,8 @@ fn create_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    menu.submenu(
+    menu.submenu_with_icon(
+        Some(MenuIcon::Create.into()),
         t!("history_ops.menu.create").to_string(),
         window,
         cx,
@@ -1604,6 +1635,7 @@ fn create_menu(
                     branch_blocked.as_deref(),
                     shared.as_deref(),
                 ))
+                .icon(MenuIcon::Branch)
                 .disabled(branch_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1623,6 +1655,7 @@ fn create_menu(
                     tag_blocked.as_deref(),
                     shared.as_deref(),
                 ))
+                .icon(MenuIcon::Tag)
                 .disabled(tag_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1641,6 +1674,7 @@ fn create_menu(
                     worktree_blocked.as_deref(),
                     shared.as_deref(),
                 ))
+                .icon(MenuIcon::Worktree)
                 .disabled(worktree_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1658,6 +1692,7 @@ fn create_menu(
                     patch_blocked.as_deref(),
                     shared.as_deref(),
                 ))
+                .icon(MenuIcon::Patch)
                 .disabled(patch_blocked.is_some())
                 .on_click(
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1697,45 +1732,53 @@ fn edit_menu(
                 Some(reason.as_str()),
                 shared.as_deref(),
             ))
+            .icon(MenuIcon::Edit)
             .disabled(true),
         );
     }
-    menu.submenu(label, window, cx, move |submenu, _, _| {
-        let mut submenu = submenu;
-        for entry in EditEntry::ALL {
-            if entry == EditEntry::History {
-                submenu = submenu.separator();
+    menu.submenu_with_icon(
+        Some(MenuIcon::Edit.into()),
+        label,
+        window,
+        cx,
+        move |submenu, _, _| {
+            let mut submenu = submenu;
+            for entry in EditEntry::ALL {
+                if entry == EditEntry::History {
+                    submenu = submenu.separator();
+                }
+                let blocked = edit_entry_blocked(&state, edit.as_ref(), entry);
+                let mut item = PopupMenuItem::new(blocked_label(
+                    entry.label(),
+                    blocked.as_deref(),
+                    shared.as_deref(),
+                ))
+                .disabled(blocked.is_some());
+                if blocked.is_none() {
+                    let entity = entity.clone();
+                    let summary = summary.clone();
+                    item = match entry {
+                        EditEntry::Action(action) => item.on_click(
+                            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                entity.update(cx, |view, cx| {
+                                    view.open_edit(action, commit, summary.clone(), window, cx)
+                                });
+                            },
+                        ),
+                        EditEntry::History => item.on_click(
+                            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                entity.update(cx, |view, cx| {
+                                    view.open_edit_history(commit, window, cx)
+                                });
+                            },
+                        ),
+                    };
+                }
+                submenu = submenu.item(item);
             }
-            let blocked = edit_entry_blocked(&state, edit.as_ref(), entry);
-            let mut item = PopupMenuItem::new(blocked_label(
-                entry.label(),
-                blocked.as_deref(),
-                shared.as_deref(),
-            ))
-            .disabled(blocked.is_some());
-            if blocked.is_none() {
-                let entity = entity.clone();
-                let summary = summary.clone();
-                item = match entry {
-                    EditEntry::Action(action) => {
-                        item.on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            entity.update(cx, |view, cx| {
-                                view.open_edit(action, commit, summary.clone(), window, cx)
-                            });
-                        })
-                    }
-                    EditEntry::History => {
-                        item.on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            entity
-                                .update(cx, |view, cx| view.open_edit_history(commit, window, cx));
-                        })
-                    }
-                };
-            }
-            submenu = submenu.item(item);
-        }
-        submenu
-    })
+            submenu
+        },
+    )
 }
 
 /// The "Reset" submenu, or one disabled entry when a reset cannot run.
@@ -1752,40 +1795,48 @@ fn reset_menu(
 ) -> PopupMenu {
     let label = t!("history_ops.menu.reset").to_string();
     let Some(reason) = state.blocked(HistoryAction::Reset) else {
-        return menu.submenu(label, window, cx, move |submenu, _, _| {
-            let entry = |mode: ResetMode, label: String| {
-                let entity = entity.clone();
-                let short = short.clone();
-                PopupMenuItem::new(label).on_click(
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let short = short.clone();
-                        entity.update(cx, |view, cx| {
-                            view.confirm_reset(commit, short, mode, window, cx)
-                        });
-                    },
-                )
-            };
-            submenu
-                .item(entry(
-                    ResetMode::Soft,
-                    t!("history_ops.menu.soft").to_string(),
-                ))
-                .item(entry(
-                    ResetMode::Mixed,
-                    t!("history_ops.menu.mixed").to_string(),
-                ))
-                .item(entry(
-                    ResetMode::Hard,
-                    t!("history_ops.menu.hard").to_string(),
-                ))
-                .item(entry(
-                    ResetMode::Keep,
-                    t!("history_ops.menu.keep").to_string(),
-                ))
-        });
+        return menu.submenu_with_icon(
+            Some(MenuIcon::Reset.into()),
+            label,
+            window,
+            cx,
+            move |submenu, _, _| {
+                let entry = |mode: ResetMode, label: String| {
+                    let entity = entity.clone();
+                    let short = short.clone();
+                    PopupMenuItem::new(label).on_click(
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            let short = short.clone();
+                            entity.update(cx, |view, cx| {
+                                view.confirm_reset(commit, short, mode, window, cx)
+                            });
+                        },
+                    )
+                };
+                submenu
+                    .item(entry(
+                        ResetMode::Soft,
+                        t!("history_ops.menu.soft").to_string(),
+                    ))
+                    .item(entry(
+                        ResetMode::Mixed,
+                        t!("history_ops.menu.mixed").to_string(),
+                    ))
+                    .item(entry(
+                        ResetMode::Hard,
+                        t!("history_ops.menu.hard").to_string(),
+                    ))
+                    .item(entry(
+                        ResetMode::Keep,
+                        t!("history_ops.menu.keep").to_string(),
+                    ))
+            },
+        );
     };
     menu.item(
-        PopupMenuItem::new(blocked_label(label, Some(reason.as_str()), shared)).disabled(true),
+        PopupMenuItem::new(blocked_label(label, Some(reason.as_str()), shared))
+            .icon(MenuIcon::Reset)
+            .disabled(true),
     )
 }
 
@@ -1802,7 +1853,8 @@ fn compare_menu(
     // A menu only opens with a session, so the repository is there.
     let head_blocked = super::compare::with_head_blocked(true, Some(commit), head);
     let worktree_blocked = super::compare::with_worktree_blocked(true, Some(commit));
-    menu.submenu(
+    menu.submenu_with_icon(
+        Some(MenuIcon::Compare.into()),
         t!("history_ops.menu.compare").to_string(),
         window,
         cx,
@@ -1856,11 +1908,11 @@ fn multi_commit_menu(
     let copy = multi.copy.clone();
     menu = menu
         .item(
-            PopupMenuItem::new(t!("history_ops.menu.copy_ids").to_string()).on_click(
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            PopupMenuItem::new(t!("history_ops.menu.copy_ids").to_string())
+                .icon(MenuIcon::Copy)
+                .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                },
-            ),
+                }),
         )
         .separator();
 
@@ -1877,6 +1929,7 @@ fn multi_commit_menu(
                     blocked.as_deref(),
                     shared,
                 ))
+                .icon(MenuIcon::Compare)
                 .disabled(blocked.is_some())
                 .on_click({
                     let entity = entity.clone();
@@ -1895,8 +1948,9 @@ fn multi_commit_menu(
         let commits = vec![*a, *b];
         menu = menu
             .item(
-                PopupMenuItem::new(t!("history_ops.menu.compare_three_way").to_string()).on_click(
-                    {
+                PopupMenuItem::new(t!("history_ops.menu.compare_three_way").to_string())
+                    .icon(MenuIcon::Compare)
+                    .on_click({
                         let entity = entity.clone();
                         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                             let commits = commits.clone();
@@ -1904,8 +1958,7 @@ fn multi_commit_menu(
                                 view.open_three_way_working_tree(commits, window, cx)
                             });
                         }
-                    },
-                ),
+                    }),
             )
             .separator();
     }
@@ -1921,6 +1974,7 @@ fn multi_commit_menu(
                     blocked.as_deref(),
                     shared,
                 ))
+                .icon(MenuIcon::Compare)
                 .disabled(blocked.is_some())
                 .on_click({
                     let entity = entity.clone();
@@ -1944,7 +1998,9 @@ fn multi_commit_menu(
         multi.blocked.as_deref(),
         shared,
     );
-    let mut item = PopupMenuItem::new(label).disabled(multi.blocked.is_some());
+    let mut item = PopupMenuItem::new(label)
+        .icon(MenuIcon::CherryPick)
+        .disabled(multi.blocked.is_some());
     if multi.blocked.is_none() {
         let commits = multi.commits.clone();
         item = item.on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {

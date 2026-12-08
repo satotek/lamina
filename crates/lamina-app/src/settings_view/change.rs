@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 
 use crate::settings::{
-    Appearance, Behaviour, DateFormat, DiffLayout, DiffSettings, HistorySettings, Privacy,
-    ProxyMode, ProxySettings, Settings, ThemeMode, Tools,
+    Appearance, Behaviour, DateFormat, DiffLayout, DiffSettings, HistoryLayout, HistorySettings,
+    Privacy, ProxyMode, ProxySettings, Settings, ThemeMode, Tools,
 };
 
 /// One page of the settings window. It is also the unit of "Reset section".
@@ -202,6 +202,10 @@ pub fn show_changed_file_count(settings: &mut Settings, show: bool) {
 
 pub fn show_uncommitted_changes(settings: &mut Settings, show: bool) {
     settings.history.show_uncommitted_changes = show;
+}
+
+pub fn history_layout(settings: &mut Settings, layout: HistoryLayout) {
+    settings.layout.history_layout = layout;
 }
 
 pub fn date_format(settings: &mut Settings, format: DateFormat) {

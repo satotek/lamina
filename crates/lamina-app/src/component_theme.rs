@@ -79,8 +79,9 @@ palette! {
     ring: design.accent,
     caret: design.accent,
     selection: design.selected,
-    popover: design.panel,
+    popover: design.raised(),
     popover_foreground: design.text,
+    overlay: design.scrim(),
     group_box: design.panel,
     group_box_foreground: design.text,
     accordion: design.panel,
@@ -193,7 +194,8 @@ mod tests {
                 assert_eq!(theme.foreground, design.text, "{mode:?}");
                 assert_eq!(theme.sidebar, design.sidebar, "{mode:?}");
                 assert_eq!(theme.title_bar, design.chrome, "{mode:?}");
-                assert_eq!(theme.popover, design.panel, "{mode:?}");
+                assert_eq!(theme.popover, design.raised(), "{mode:?}");
+                assert_eq!(theme.overlay, design.scrim(), "{mode:?}");
                 assert_eq!(theme.input, design.border, "{mode:?}");
                 assert_eq!(theme.list_active, design.row_selected, "{mode:?}");
                 assert_eq!(theme.muted_foreground, design.muted, "{mode:?}");
