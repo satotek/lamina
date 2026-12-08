@@ -125,7 +125,19 @@ impl RepoView {
                 HistoryLayout::SideBySide => HistoryLayout::Stacked,
             };
         });
+        self.refresh_diff_mode(cx);
         cx.notify();
+    }
+
+    /// Shows the picked file again in whichever diff the layout now uses:
+    /// the stream of every file, or the one file's diff.
+    fn refresh_diff_mode(&mut self, cx: &mut Context<Self>) {
+        if !self.commit_stream_active(cx) {
+            self.commit_stream.clear(self.session.as_deref());
+        }
+        if let Some(index) = self.selected_file {
+            self.select_file(index, cx);
+        }
     }
 
     /// The History area: the commit list above the details, unless the details
@@ -406,6 +418,7 @@ impl RepoView {
         update(cx, |settings| {
             settings.layout.history_details_maximized = maximized;
         });
+        self.refresh_diff_mode(cx);
         cx.notify();
     }
 

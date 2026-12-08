@@ -198,6 +198,15 @@ impl RepoView {
                     self.tree_pane(design, cx)
                 } else if self.mode != MainMode::Reflog && self.uncommitted_selected {
                     self.uncommitted_diff_pane(design, cx)
+                } else if self.commit_stream_active(cx) {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.commit_stream_header(design, cx))
+                        .child(self.real_diff_body(design, cx))
+                        .into_any_element()
                 } else {
                     div()
                         .flex()
@@ -423,6 +432,9 @@ impl RepoView {
                 t!("details.no_commit_changes").to_string()
             };
             return message(&text, design.muted, design);
+        }
+        if self.commit_stream_active(cx) {
+            return self.commit_stream_body(design, cx);
         }
         self.diff_content(design, cx)
     }

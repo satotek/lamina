@@ -13,6 +13,7 @@ mod command_availability;
 mod commit_graph;
 mod commit_list;
 mod commit_selection;
+mod commit_stream;
 mod common;
 pub(crate) mod compare;
 mod custom_commands;
@@ -484,6 +485,8 @@ pub struct RepoView {
     pub(crate) uncommitted_selected: bool,
     /// Stacked working-tree diff state while the uncommitted row is selected.
     pub(crate) uncommitted_diff: uncommitted_diff::UncommittedDiffState,
+    /// Every file of the commit on screen, for the side-by-side layout.
+    pub(crate) commit_stream: commit_stream::CommitStream,
     /// The rows selected in the commit list. Its focused row mirrors
     /// `selected`, so single selection works exactly as it did before.
     selection: CommitSelection,
@@ -728,6 +731,7 @@ impl RepoView {
             selected: None,
             uncommitted_selected: false,
             uncommitted_diff: uncommitted_diff::UncommittedDiffState::default(),
+            commit_stream: commit_stream::CommitStream::default(),
             selection: CommitSelection::default(),
             selection_commit: None,
             edit_selection: None,
@@ -1385,6 +1389,9 @@ impl RepoView {
                 if self.uncommitted_diff_ready(ticket, &view, cx) {
                     return;
                 }
+                if self.commit_stream_diff_ready(ticket, &view, cx) {
+                    return;
+                }
                 if self.worktree.on_diff_ready(ticket, &view) {
                     self.notify_if_active(cx);
                     return;
@@ -1407,6 +1414,9 @@ impl RepoView {
                     return;
                 }
                 if self.uncommitted_diff_failed(ticket, &error, cx) {
+                    return;
+                }
+                if self.commit_stream_diff_failed(ticket, &error, cx) {
                     return;
                 }
                 if self.worktree.on_diff_failed(ticket, &error) {
@@ -2584,6 +2594,9 @@ impl RepoView {
         else {
             return;
         };
+        if self.commit_stream_active(cx) && self.show_in_commit_stream(index, cx) {
+            return;
+        }
         let Some(session) = self.session.as_ref() else {
             return;
         };
