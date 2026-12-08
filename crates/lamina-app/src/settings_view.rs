@@ -504,6 +504,11 @@ impl Render for SettingsDialog {
         });
         let body = self.body(content_width, &design, window, cx);
 
+        // The About page lays out its own scrolling: its document pages hold a
+        // view that scrolls itself and needs a fixed height to fill, which a
+        // scrolling column would replace with the height of its content.
+        let fills = self.current == Destination::About && self.query.is_empty();
+
         h_flex()
             .size_full()
             .key_context(SETTINGS_VIEW)
@@ -520,11 +525,14 @@ impl Render for SettingsDialog {
                     div()
                         .id("settings-content")
                         .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
+                        .when(!fills, |this| {
+                            this.overflow_y_scroll().track_scroll(&self.scroll)
+                        })
+                        .when(fills, |this| this.flex().flex_col())
                         .child(
                             v_flex()
                                 .w_full()
+                                .when(fills, |this| this.flex_1().min_h_0())
                                 .px(px(padding_x))
                                 .py(design.px(CONTENT_PADDING_Y))
                                 .children(search_on_top)
