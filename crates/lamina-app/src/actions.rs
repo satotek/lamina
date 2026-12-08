@@ -36,6 +36,9 @@ actions!(
         /// Gives the details area the whole history view, or restores the
         /// split. Handled on `RepoView` by `repo_view::split`.
         ToggleDetailsMaximized,
+        /// Moves the details below the commit list or beside it. Handled on
+        /// `RepoView` by `repo_view::split`.
+        ToggleHistoryLayout,
         /// Folds the sidebar to its icon rail, or expands it again. Handled on
         /// `RepoView` by `repo_view::sidebar`.
         ToggleSidebar,

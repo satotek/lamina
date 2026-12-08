@@ -35,7 +35,9 @@ use lamina_core::proxy::ProxyScheme;
 use super::change::{self, Section};
 use crate::actions::OpenGitConfig;
 use crate::fonts::{self, FontChoice};
-use crate::settings::{self, DateFormat, DiffLayout, ProxyMode, Settings, ThemeMode};
+use crate::settings::{
+    self, DateFormat, DiffLayout, HistoryLayout, ProxyMode, Settings, ThemeMode,
+};
 use crate::style::Design;
 use crate::style::theme::{self, ThemeAppearance, ThemeErrorKind, ThemeSource};
 use crate::tools::Tooling;
@@ -404,6 +406,34 @@ fn history(design: &Design) -> Page {
             )
             .description(t!("settings.history.stashes_description").to_string()),
         ]),
+    )
+    .groups(
+        card(t!("settings.history.layout").to_string(), design).item(
+            Item::new(
+                t!("settings.history.layout_details").to_string(),
+                segments(
+                    &[
+                        ("stacked", t!("settings.history.layout_stacked").to_string()),
+                        (
+                            "side_by_side",
+                            t!("settings.history.layout_side_by_side").to_string(),
+                        ),
+                    ],
+                    |settings| match settings.layout.history_layout {
+                        HistoryLayout::Stacked => "stacked".to_owned(),
+                        HistoryLayout::SideBySide => "side_by_side".to_owned(),
+                    },
+                    |settings, value| {
+                        let layout = match value {
+                            "side_by_side" => HistoryLayout::SideBySide,
+                            _ => HistoryLayout::Stacked,
+                        };
+                        change::history_layout(settings, layout);
+                    },
+                ),
+            )
+            .description(t!("settings.history.layout_description").to_string()),
+        ),
     )
     .groups(
         card(t!("settings.history.dates").to_string(), design).item(
