@@ -18,13 +18,14 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Axis, Context, Entity, FontWeight, IntoElement, ParentElement, Styled,
+    AnyElement, App, Axis, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Task,
     UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Selectable as _;
 use gpui_kit_assets::IconName;
 use lamina_core::compare::ThreeWayCompareMode;
+use lamina_core::session::RepoSnapshot;
 use lamina_core::session::{
     CompareFile, CompareMode, Comparison, DiffRequest, DiffTicket, DiffView, QueryTicket,
 };
@@ -125,6 +126,66 @@ fn tip_label(refs: &[RefInfo], head_branch: Option<&str>, oid: Oid) -> Option<St
         .map(|info| info.short_name.clone())
 }
 
+/// One commit of the compared range, for the list that narrows the diff to
+/// the commits that introduced a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RangeCommit {
+    oid: Oid,
+    /// The left tree when the narrowed range starts at this commit; `None`
+    /// for a root commit, whose diff starts at the empty tree.
+    first_parent: Option<Oid>,
+    summary: String,
+}
+
+/// More commits than anyone narrows a diff through by scrolling; the list
+/// says how many it left out instead of walking a whole unrelated history.
+const RANGE_COMMIT_LIMIT: usize = 1000;
+/// The commit list's height in rows, so the file list keeps most of the
+/// column.
+const COMMIT_LIST_ROWS: usize = 6;
+
+/// The commits `head` has and `base` lacks, newest first, as `git rev-list
+/// base..head` lists them. The loaded history answers most summaries; a
+/// commit outside it is read from the repository.
+fn range_commits(
+    reader: &dyn lamina_core::session::RepoReader,
+    snapshot: &RepoSnapshot,
+    base: Oid,
+    head: Oid,
+) -> Option<(Vec<RangeCommit>, usize)> {
+    let oids = reader.commits_between(base, head).ok()?;
+    let total = oids.len();
+    let commits = oids
+        .into_iter()
+        .take(RANGE_COMMIT_LIMIT)
+        .map(|oid| {
+            let loaded = snapshot
+                .commit_index
+                .get(&oid)
+                .and_then(|&index| snapshot.commits.get(index))
+                .map(|(info, _)| (info.summary.clone(), info.parents.first().copied()));
+            let (summary, first_parent) = loaded.unwrap_or_else(|| {
+                let summary = reader
+                    .commit_message(oid)
+                    .ok()
+                    .and_then(|message| message.lines().next().map(str::to_owned))
+                    .unwrap_or_default();
+                let parent = reader
+                    .parents(oid)
+                    .ok()
+                    .and_then(|parents| parents.first().copied());
+                (summary, parent)
+            });
+            RangeCommit {
+                oid,
+                first_parent,
+                summary,
+            }
+        })
+        .collect();
+    Some((commits, total))
+}
+
 /// State of the compare view. Rendering reads it; [`RepoView`] updates it from
 /// menu actions, input and session events.
 pub(crate) struct Compare {
@@ -147,6 +208,19 @@ pub(crate) struct Compare {
     diff_error: Option<String>,
     file_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
+    /// The commits the right side adds, newest first, and how many the range
+    /// holds in all. `None` while loading or when a side has no history.
+    commits: Option<(Rc<Vec<RangeCommit>>, usize)>,
+    _commits_task: Option<Task<()>>,
+    /// The inclusive span of `commits`, as (newest, oldest) indices, that the
+    /// files and diff are narrowed to. `None` shows the whole comparison.
+    focus: Option<(usize, usize)>,
+    /// Where a shift-click extends the focus from.
+    focus_anchor: Option<usize>,
+    /// The whole comparison's ahead/behind counts, which a narrowed
+    /// comparison would otherwise replace with its own.
+    scope_counts: Option<(u32, u32)>,
+    commit_scroll: UniformListScrollHandle,
 }
 
 impl Compare {
@@ -167,7 +241,30 @@ impl Compare {
             diff_error: None,
             file_scroll: UniformListScrollHandle::default(),
             diff_scroll: UniformListScrollHandle::default(),
+            commits: None,
+            _commits_task: None,
+            focus: None,
+            focus_anchor: None,
+            scope_counts: None,
+            commit_scroll: UniformListScrollHandle::default(),
         }
+    }
+
+    /// Forgets the range when the sides or the mode change, so a focus never
+    /// points into another pair's commits.
+    fn reset_range(&mut self) {
+        self.commits = None;
+        self._commits_task = None;
+        self.focus = None;
+        self.focus_anchor = None;
+        self.scope_counts = None;
+    }
+
+    /// The (left, right) trees the focused span compares.
+    fn focus_bounds(&self) -> Option<(Option<Oid>, Oid)> {
+        let (newest, oldest) = self.focus?;
+        let (commits, _) = self.commits.as_ref()?;
+        Some((commits.get(oldest)?.first_parent, commits.get(newest)?.oid))
     }
 
     fn files(&self) -> &[CompareFile] {
@@ -311,7 +408,9 @@ impl RepoView {
         self.notify_if_active(cx);
     }
 
-    /// "Compare these commits": the older tip on the left.
+    /// "Compare these commits": the older tip on the left, three-dot so two
+    /// diverged tips show what the right one adds rather than also undoing
+    /// what the left one gained. On one line of history both modes agree.
     pub(crate) fn open_compare_pair(
         &mut self,
         a: Oid,
@@ -322,7 +421,7 @@ impl RepoView {
         self.open_compare(
             self.compare_side(a),
             self.compare_side(b),
-            CompareMode::TwoDot,
+            CompareMode::ThreeDot,
             window,
             cx,
         );
@@ -666,7 +765,9 @@ impl RepoView {
         if let Some(ticket) = previous_diff {
             session.cancel_diff(ticket);
         }
-        let ticket = if compare.b.worktree {
+        let ticket = if let Some((base, head)) = compare.focus_bounds() {
+            Some(session.request_compare_from(base, head))
+        } else if compare.b.worktree {
             compare
                 .a
                 .oid
@@ -746,6 +847,7 @@ impl RepoView {
             return;
         }
         compare.mode = mode;
+        compare.reset_range();
         self.start_compare(cx);
     }
 
@@ -755,6 +857,7 @@ impl RepoView {
             return;
         };
         std::mem::swap(&mut compare.a, &mut compare.b);
+        compare.reset_range();
         self.start_compare(cx);
     }
 
@@ -773,6 +876,9 @@ impl RepoView {
                 return false;
             }
             compare.ticket = None;
+            if compare.focus.is_none() {
+                compare.scope_counts = Some((comparison.ahead, comparison.behind));
+            }
             compare.comparison = Some(Arc::clone(comparison));
             compare.files = Rc::new(comparison.files.clone());
             compare.error = None;
@@ -786,8 +892,90 @@ impl RepoView {
         if selected.is_some() {
             self.request_compare_diff(cx);
         }
+        self.load_range_commits(cx);
         self.notify_if_active(cx);
         true
+    }
+
+    /// Lists the commits the right side adds, once per pair of sides. The
+    /// working tree and the empty tree have no history to list.
+    fn load_range_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let Some(compare) = self.compare.as_mut() else {
+            return;
+        };
+        if compare.commits.is_some() || compare._commits_task.is_some() || compare.b.worktree {
+            return;
+        }
+        let (Some(a), Some(b)) = (compare.a.oid, compare.b.oid) else {
+            return;
+        };
+        let reader = session.reader();
+        let snapshot = session.snapshot();
+        compare._commits_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { range_commits(reader.as_ref(), &snapshot, a, b) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(compare) = this.compare.as_mut() else {
+                    return;
+                };
+                // A swap or a mode change dropped this task's slot; a reply
+                // for other sides must not land in the list.
+                if compare.a.oid != Some(a) || compare.b.oid != Some(b) {
+                    return;
+                }
+                compare._commits_task = None;
+                compare.commits = loaded.map(|(commits, total)| (Rc::new(commits), total));
+                this.notify_if_active(cx);
+            });
+        }));
+    }
+
+    /// Narrows the comparison to one commit of the range, or with `extend`
+    /// to the span from the last picked commit. Picking the only focused
+    /// commit again shows the whole comparison.
+    fn focus_compare_commit(&mut self, index: usize, extend: bool, cx: &mut Context<Self>) {
+        let Some(compare) = self.compare.as_mut() else {
+            return;
+        };
+        let Some((commits, _)) = compare.commits.as_ref() else {
+            return;
+        };
+        if index >= commits.len() {
+            return;
+        }
+        let focus = match (extend, compare.focus_anchor) {
+            (true, Some(anchor)) => (anchor.min(index), anchor.max(index)),
+            _ if compare.focus == Some((index, index)) => {
+                self.clear_compare_focus(cx);
+                return;
+            }
+            _ => {
+                compare.focus_anchor = Some(index);
+                (index, index)
+            }
+        };
+        if compare.focus == Some(focus) {
+            return;
+        }
+        compare.focus = Some(focus);
+        self.start_compare(cx);
+    }
+
+    /// Returns from a narrowed range to the whole comparison.
+    fn clear_compare_focus(&mut self, cx: &mut Context<Self>) {
+        let Some(compare) = self.compare.as_mut() else {
+            return;
+        };
+        if compare.focus.take().is_none() {
+            return;
+        }
+        compare.focus_anchor = None;
+        self.start_compare(cx);
     }
 
     pub(crate) fn compare_failed(
@@ -1006,7 +1194,9 @@ impl RepoView {
             Some(width) => left.w(px(width)),
             None => left.flex_basis(relative(files_fraction(cx))),
         };
-        left = left.child(list);
+        left = left
+            .children(self.compare_commit_list(entity.clone(), &design))
+            .child(list);
 
         let drag_entity = entity.clone();
         let reset_entity = entity.clone();
@@ -1188,7 +1378,7 @@ impl RepoView {
             return None;
         }
         compare.a.oid?;
-        let comparison = compare.comparison.as_ref()?;
+        let (ahead, behind) = compare.scope_counts?;
         let mut row = div()
             .flex()
             .flex_none()
@@ -1196,24 +1386,133 @@ impl RepoView {
             .gap_2()
             .text_size(design.px(11.0))
             .text_color(design.muted);
-        if comparison.ahead > 0 {
+        if ahead > 0 {
             row = row.child(
                 div()
                     .text_color(design.add_text)
-                    .child(t!("compare.ahead", count = comparison.ahead).to_string()),
+                    .child(t!("compare.ahead", count = ahead).to_string()),
             );
         }
-        if comparison.behind > 0 {
+        if behind > 0 {
             row = row.child(
                 div()
                     .text_color(design.remove_text)
-                    .child(t!("compare.behind", count = comparison.behind).to_string()),
+                    .child(t!("compare.behind", count = behind).to_string()),
             );
         }
-        if comparison.ahead == 0 && comparison.behind == 0 {
+        if ahead == 0 && behind == 0 {
             row = row.child(t!("compare.same_history").to_string());
         }
         Some(row.into_any_element())
+    }
+
+    /// The range's commits above the files: picking one narrows the files and
+    /// the diff to what that commit changed, shift extends to a span, and
+    /// "All commits" returns to the whole comparison.
+    fn compare_commit_list(&self, entity: Entity<Self>, design: &Design) -> Option<AnyElement> {
+        let compare = self.compare.as_ref()?;
+        let (commits, total) = compare.commits.as_ref()?;
+        if commits.is_empty() {
+            return None;
+        }
+        let commits = Rc::clone(commits);
+        let focus = compare.focus;
+
+        let all_entity = entity.clone();
+        let all = ui::list_row(
+            "compare-commits-all",
+            ui::RowState::NORMAL.selected(focus.is_none()),
+            design,
+        )
+        .px_3()
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(t!("compare.all_commits").to_string()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(design.muted)
+                .child(if *total > commits.len() {
+                    t!(
+                        "compare.commits_shown",
+                        shown = commits.len(),
+                        count = total
+                    )
+                    .to_string()
+                } else {
+                    total.to_string()
+                }),
+        )
+        .on_click(move |_, _window, cx| {
+            all_entity.update(cx, |this, cx| this.clear_compare_focus(cx));
+        });
+
+        let list_design = design.clone();
+        let count = commits.len();
+        let list = uniform_list("compare-commits", count, move |range, _window, _cx| {
+            range
+                .map(|index| {
+                    let entity = entity.clone();
+                    let commit = &commits[index];
+                    let picked =
+                        focus.is_some_and(|(newest, oldest)| (newest..=oldest).contains(&index));
+                    let summary = commit.summary.clone();
+                    ui::list_row(
+                        ("compare-commit", index),
+                        ui::RowState::NORMAL.selected(picked),
+                        &list_design,
+                    )
+                    .px_3()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(list_design.mono.clone())
+                            .text_size(list_design.px(10.5))
+                            .text_color(list_design.muted)
+                            .child(data::short_oid(commit.oid)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(summary.clone()))
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
+                    })
+                    .on_click(move |event, _window, cx| {
+                        let extend = event.modifiers().shift;
+                        entity.update(cx, |this, cx| this.focus_compare_commit(index, extend, cx));
+                    })
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&compare.commit_scroll)
+        .with_scrollbar(&compare.commit_scroll)
+        .flex_1()
+        .min_h_0();
+
+        let rows = count.min(COMMIT_LIST_ROWS) as f32;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .py_1()
+                .border_b_1()
+                .border_color(design.border)
+                .child(all)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .h(design.px(ui::ROW_HEIGHT * rows))
+                        .child(list),
+                )
+                .into_any_element(),
+        )
     }
 
     fn compare_file_list(&self, entity: Entity<Self>, design: &Design) -> AnyElement {
@@ -1512,6 +1811,144 @@ mod tests {
             view.read_with(&cx, |view, _| view.compare.is_none()),
             "escape must close the compare view"
         );
+    }
+
+    fn wait_until(
+        view: &Entity<RepoView>,
+        cx: &mut VisualTestContext,
+        what: &str,
+        done: impl Fn(&RepoView) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !view.read_with(cx, |view, _| done(view)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what} did not arrive"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            // Session replies arrive on a polling timer, which a test clock
+            // only moves when the test moves it.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+    }
+
+    /// Answers the view's pending comparison from the repository directly:
+    /// the quiet session never wakes the deterministic test scheduler, so its
+    /// replies are fed in the way the event bridge would.
+    fn answer_compare(view: &Entity<RepoView>, cx: &mut VisualTestContext, repo: &std::path::Path) {
+        let repo = lamina_core::repo::Repo::open(repo).expect("the test repository");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let compare = view.compare.as_ref().expect("an open comparison");
+                let ticket = compare.ticket.expect("a comparison in flight");
+                let comparison = match compare.focus_bounds() {
+                    Some((base, head)) => repo.comparison_from(base, head),
+                    None => repo.comparison(
+                        compare.a.oid.expect("a left commit"),
+                        compare.b.oid.expect("a right commit"),
+                        compare.mode,
+                    ),
+                }
+                .expect("the comparison");
+                view.compare_ready(ticket, &Arc::new(comparison), cx);
+            });
+        });
+    }
+
+    fn compared_paths(view: &RepoView) -> Option<Vec<String>> {
+        let compare = view.compare.as_ref()?;
+        compare.ticket.is_none().then_some(())?;
+        let comparison = compare.comparison.as_ref()?;
+        Some(
+            comparison
+                .files
+                .iter()
+                .map(|file| file.stat.path.clone())
+                .collect(),
+        )
+    }
+
+    /// The range's commits list newest first, and picking them narrows the
+    /// files to what they changed while the header keeps the whole range's
+    /// counts.
+    #[gpui::test]
+    fn picking_a_range_commit_narrows_the_comparison(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_quit_mode(QuitMode::Explicit);
+            gpui_component::init(cx);
+            cx.set_global(Settings::default());
+            bind(cx);
+        });
+        let repo = lamina_core::test_support::TestRepo::new();
+        repo.write("base.txt", "base\n");
+        let base = repo.commit("base");
+        let mut tip = base;
+        for name in ["one", "two", "three"] {
+            repo.write(&format!("{name}.txt"), &format!("{name}\n"));
+            tip = repo.commit(name);
+        }
+
+        let window = cx.add_window(|window, cx| {
+            RepoView::new(Launch::open_quiet(repo.path(), None), window, cx)
+        });
+        let view = window.root(cx).expect("the window's root view");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        wait_until(&view, &mut cx, "the history", |view| {
+            view.commit_count() == 4
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_compare_pair(base, tip, window, cx));
+        });
+        answer_compare(&view, &mut cx, repo.path());
+        wait_until(&view, &mut cx, "the range", |view| {
+            view.compare
+                .as_ref()
+                .is_some_and(|compare| compare.commits.is_some())
+        });
+
+        let summaries = view.read_with(&cx, |view, _| {
+            let (commits, total) = view.compare.as_ref().unwrap().commits.clone().unwrap();
+            assert_eq!(total, 3);
+            commits
+                .iter()
+                .map(|commit| commit.summary.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(summaries, ["three", "two", "one"], "newest first");
+
+        cx.update(|_, cx| view.update(cx, |view, cx| view.focus_compare_commit(1, false, cx)));
+        answer_compare(&view, &mut cx, repo.path());
+        wait_until(&view, &mut cx, "the narrowed comparison", |view| {
+            compared_paths(view).is_some_and(|paths| paths.len() == 1)
+        });
+        assert_eq!(
+            view.read_with(&cx, |view, _| compared_paths(view)).unwrap(),
+            ["two.txt"],
+            "one commit shows only its own change"
+        );
+
+        cx.update(|_, cx| view.update(cx, |view, cx| view.focus_compare_commit(2, true, cx)));
+        answer_compare(&view, &mut cx, repo.path());
+        wait_until(&view, &mut cx, "the extended span", |view| {
+            compared_paths(view).is_some_and(|paths| paths.len() == 2)
+        });
+        assert_eq!(
+            view.read_with(&cx, |view, _| compared_paths(view)).unwrap(),
+            ["one.txt", "two.txt"]
+        );
+        assert_eq!(
+            view.read_with(&cx, |view, _| view.compare.as_ref().unwrap().scope_counts),
+            Some((3, 0)),
+            "the header still counts the whole range"
+        );
+
+        cx.update(|_, cx| view.update(cx, |view, cx| view.clear_compare_focus(cx)));
+        answer_compare(&view, &mut cx, repo.path());
+        wait_until(&view, &mut cx, "the whole comparison", |view| {
+            compared_paths(view).is_some_and(|paths| paths.len() == 3)
+        });
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub use menu::{MenuIcon, context_menu, menu_label};
 pub use panel::{Panel, panel, path_label, scrolling_list};
 pub use path_text::{file_directory, path_tooltip};
 pub use rail::{RAIL_WIDTH, rail, rail_item};
-pub use row::{RowState, RowTipExt, list_row, row_surface};
+pub use row::{ROW_HEIGHT, RowState, RowTipExt, list_row, row_surface};
 pub use segmented::segmented_control;
 pub use signature::{CommitSignatureState, signature_badge, signature_details};
 pub use spinner::{Spinner, spinner};
