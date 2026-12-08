@@ -2021,9 +2021,10 @@ impl Branches {
             .max_w(design.px(340.0))
             .p(design.px(4.0))
             .rounded(design.px(8.0))
-            .bg(design.panel)
+            .bg(design.raised())
             .border_1()
             .border_color(design.border)
+            .shadow_md()
             .text_size(px(design.small()))
             .text_color(design.text)
             .occlude();

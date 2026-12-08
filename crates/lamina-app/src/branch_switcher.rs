@@ -624,7 +624,7 @@ fn list(
                 column = column.child(
                     ui::empty_state(t!("switcher.no_match").to_string(), design)
                         .h(design.px(52.0))
-                        .bg(design.panel),
+                        .bg(design.raised()),
                 );
             }
             Row::Local(index) => {

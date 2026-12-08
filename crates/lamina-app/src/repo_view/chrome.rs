@@ -422,7 +422,7 @@ impl RepoView {
             .gap_1()
             .p_2()
             .rounded_md()
-            .bg(design.panel)
+            .bg(design.raised())
             .border_1()
             .border_color(design.border)
             .text_size(design.px(11.0))
