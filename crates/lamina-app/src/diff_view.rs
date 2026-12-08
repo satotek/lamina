@@ -444,8 +444,11 @@ pub struct DiffColors {
     pub emphasis_removed: Hsla,
     /// The band behind a hunk header.
     pub header: Hsla,
-    /// Line numbers and the `+`/`-` marker column.
+    /// Line numbers, and the marker column on context lines.
     pub gutter: Hsla,
+    /// The `+` and `-` markers.
+    pub marker_added: Hsla,
+    pub marker_removed: Hsla,
     /// The `·` and `→` markers that reveal whitespace.
     pub whitespace: Hsla,
     /// Accent for the lines picked for a partial stage or discard.
@@ -504,6 +507,8 @@ impl DiffColors {
             emphasis_removed: design.diff_removed_word,
             header: design.diff_hunk_header,
             gutter: design.diff_gutter_fg,
+            marker_added: design.add_text,
+            marker_removed: design.remove_text,
             whitespace: design.diff_whitespace,
             selection: design.accent,
             overview_added: design.add_text,
@@ -1698,7 +1703,7 @@ fn unified_row(
                         div()
                             .w(style.px(MARKER_WIDTH))
                             .flex_none()
-                            .text_color(colors.gutter)
+                            .text_color(marker_color(Some(line.kind), colors))
                             .child(marker(line.kind)),
                     )
                     .child(line_content(line, colors, style, highlights, fit)),
@@ -1890,7 +1895,7 @@ fn side_cell(
             div()
                 .w(style.px(MARKER_WIDTH))
                 .flex_none()
-                .text_color(colors.gutter)
+                .text_color(marker_color(line.map(|line| line.kind), colors))
                 .child(marker),
         )
         .when_some(line, |cell, line| {
@@ -2089,6 +2094,18 @@ fn marker(kind: LineKind) -> &'static str {
         LineKind::Added => "+",
         LineKind::Removed => "-",
         LineKind::Context => " ",
+    }
+}
+
+/// The `+`/`-` take the side's own colour rather than the gutter grey: a
+/// line tint has to stay faint enough for syntax colours to read on it, so in
+/// a theme whose surface already carries a hue the tint alone barely tells an
+/// added line from a removed one.
+fn marker_color(kind: Option<LineKind>, colors: &DiffColors) -> Hsla {
+    match kind {
+        Some(LineKind::Added) => colors.marker_added,
+        Some(LineKind::Removed) => colors.marker_removed,
+        Some(LineKind::Context) | None => colors.gutter,
     }
 }
 
