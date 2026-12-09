@@ -110,19 +110,32 @@ pub(crate) struct CommitStream {
     /// over; a list item cannot reach the session while it is being drawn.
     pending: Rc<RefCell<Vec<usize>>>,
     defer_scheduled: Rc<Cell<bool>>,
+    /// Per section, whether its height is final: the diff (or its failure) is
+    /// in, or the section is folded. A jump past sections still waiting would
+    /// otherwise be pulled back, as their short placeholders end the list
+    /// early.
+    settled: Rc<RefCell<Vec<bool>>>,
 }
 
 impl Default for CommitStream {
     fn default() -> Self {
+        let list = ListState::new(LEAD_ITEMS, ListAlignment::Top, px(STREAM_OVERDRAW));
+        let settled: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let ready = Rc::clone(&settled);
+        list.set_item_measurement_readiness(move |item, _cx| {
+            item.checked_sub(LEAD_ITEMS)
+                .is_none_or(|index| ready.borrow().get(index).copied().unwrap_or(true))
+        });
         Self {
             source: None,
             files: None,
             options: DiffOptions::default(),
             sections: Vec::new(),
-            list: ListState::new(LEAD_ITEMS, ListAlignment::Top, px(STREAM_OVERDRAW)),
+            list,
             in_flight: HashMap::new(),
             pending: Rc::new(RefCell::new(Vec::new())),
             defer_scheduled: Rc::new(Cell::new(false)),
+            settled,
         }
     }
 }
@@ -160,6 +173,7 @@ impl CommitStream {
                 visible_cap: DEFAULT_ROW_CAP,
             })
             .collect();
+        self.refresh_settled();
         self.list.reset_with_uniform_height(
             LEAD_ITEMS + self.sections.len(),
             px(ESTIMATED_SECTION_HEIGHT * zoom),
@@ -184,6 +198,7 @@ impl CommitStream {
         self.source = None;
         self.files = None;
         self.sections.clear();
+        self.refresh_settled();
         self.list.reset(LEAD_ITEMS);
     }
 
@@ -272,8 +287,22 @@ impl CommitStream {
         }
     }
 
+    fn refresh_settled(&self) {
+        *self.settled.borrow_mut() = self
+            .sections
+            .iter()
+            .map(|section| section.collapsed || section.outcome.is_some())
+            .collect();
+    }
+
     /// Has the list measure a section again after its content changed.
     fn splice(&self, index: usize) {
+        if let (Some(section), Some(settled)) = (
+            self.sections.get(index),
+            self.settled.borrow_mut().get_mut(index),
+        ) {
+            *settled = section.collapsed || section.outcome.is_some();
+        }
         let item = LEAD_ITEMS + index;
         self.list.splice(item..item + 1, 1);
     }
@@ -587,11 +616,15 @@ impl RepoView {
                         // The details and the files are the view's own; they
                         // are read when the list lays them out.
                         let this = entity.read(cx);
-                        return if item == 0 {
-                            this.details_head(&render_design)
-                        } else {
-                            this.stream_file_list(&render_design, cx)
-                        };
+                        return div()
+                            .w_full()
+                            .min_w_0()
+                            .child(if item == 0 {
+                                this.details_head(&render_design)
+                            } else {
+                                this.stream_file_list(&render_design, cx)
+                            })
+                            .into_any_element();
                     }
                     let index = item - LEAD_ITEMS;
                     let Some(section) = sections.get(index) else {
@@ -654,7 +687,8 @@ impl RepoView {
             let (name, dir) = style::path_parts(&change.path);
             let click_entity = entity.clone();
             let row = ui::list_row(("stream-file", index), ui::RowState::NORMAL, design)
-                .px_3p5()
+                .pl_3p5()
+                .pr(design.px(18.0))
                 .cursor_pointer()
                 .child(ui::change_badge(change.kind, design))
                 .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
@@ -721,7 +755,10 @@ fn render_section(
         .items_center()
         .gap(design.px(8.0))
         .min_h(design.px(34.0))
-        .px_3()
+        .pl_3()
+        // The overlay scrollbar runs down the right edge; the counts stay
+        // clear of its thumb.
+        .pr(design.px(18.0))
         .py_1p5()
         .bg(design.panel)
         .border_t_1()
@@ -971,6 +1008,14 @@ mod tests {
         view.read_with(&cx, |view, _| {
             assert_eq!(view.commit_stream.current(), Some(21), "the bar's arrow");
             assert_eq!(view.selected_file, Some(21));
+        });
+
+        // Near the end, the sections past the target are still placeholders
+        // too short to fill the pane; the jump holds until their diffs come.
+        cx.update(|_, cx| view.update(cx, |view, cx| view.select_file(47, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(&cx, |view, _| {
+            assert_eq!(view.commit_stream.current(), Some(47));
         });
     }
 
