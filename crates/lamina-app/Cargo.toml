@@ -92,7 +92,7 @@ winresource = "0.1"
 [dev-dependencies]
 lamina-core = { workspace = true, features = ["test-support"] }
 # Generates ephemeral test keypairs and signatures for updater verification tests.
-minisign = "0.10"
+minisign = "0.11"
 # `TestAppContext` and `#[gpui::test]`, for the tests that check a view is
 # actually released. Test-only: the binary is built without it.
 gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
